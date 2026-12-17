@@ -21,7 +21,7 @@
   },
   "devDependencies": {
     "@types/express": "5.0.6",
-    "@types/node": "24.19.4",
+    "@types/node": "24.19.5",
     "@types/sanitize-html": "2.16.2",
     "mermaid": "12.4.1",
     "typebox": "1.4.7",
