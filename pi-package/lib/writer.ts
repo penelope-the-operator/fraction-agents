@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { authEnv, git, runGit } from "./git.ts";
+import { authEnv } from "./git.ts";
+import { WriterError } from "./writer-error.ts";
+import { writerGit, type WriterGit } from "./writer-git.ts";
 import type { GitHubClient, PullRequest } from "./github.ts";
 import { checkChanges, underPath, type Change } from "./rules.ts";
 import { mirrorPath, type WriterConfig, type WriterRepository } from "./writer-config.ts";
@@ -14,15 +16,7 @@ export type WriterGitHub = Pick<GitHubClient, "gitAuthorization" | "findPullRequ
   requestReviewers(number: number, reviewers: string[]): Promise<void>;
 };
 
-/** A refusal or failure, with the HTTP status the sidecar answers with. Its message is written for the model. */
-export class WriterError extends Error {
-  readonly status: number;
-
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
+export { WriterError };
 
 export interface PushResult {
   branch: string;
@@ -37,6 +31,8 @@ export interface PushResult {
  * can write to.
  */
 export class GitHubWriter {
+  #syncing = false;
+  readonly #gitTimeoutMs: number;
   readonly #config: WriterConfig;
   readonly #github: (repository: WriterRepository) => WriterGitHub;
   readonly #clients = new Map<WriterRepository, WriterGitHub>();
@@ -45,9 +41,11 @@ export class GitHubWriter {
 
   constructor(options: {
     config: WriterConfig;
+    gitTimeoutMs?: number;
     github: (repository: WriterRepository) => WriterGitHub;
     log?: (line: string) => void;
   }) {
+    this.#gitTimeoutMs = options.gitTimeoutMs ?? 60_000;
     this.#config = options.config;
     this.#github = options.github;
     this.#log = options.log ?? ((line: string) => console.error(line));
@@ -64,31 +62,43 @@ export class GitHubWriter {
 
   /** Brings the repository's mirror up to date with GitHub. */
   async sync(repository: WriterRepository): Promise<{ defaultBranch: string; head: string }> {
+    const commands = writerGit(this.#gitTimeoutMs);
+    const { runGit } = commands;
     return this.#locked(repository, async () => {
-      await this.#fetch(repository);
+      await this.#fetch(repository, commands);
       const head = await runGit(mirrorPath(this.#config, repository), ["rev-parse", "--verify", "-q", `refs/heads/${repository.defaultBranch}`]);
       return { defaultBranch: repository.defaultBranch, head: head.stdout };
     });
   }
 
   /** Brings every mirror up to date, one after another. Failures are reported, not thrown. */
-  async syncAll(log: (line: string) => void = console.error): Promise<void> {
-    for (const repository of this.#config.repositories) {
-      try {
-        await this.sync(repository);
-      } catch (error) {
-        log(`github-writer: syncing ${repository.owner}/${repository.name} failed: ${message(error)}`);
+  async syncAll(log: (line: string) => void = this.#log, signal?: AbortSignal): Promise<void> {
+    // Skip ticks while the previous pass is running; never queue catch-up passes.
+    if (this.#syncing) return;
+    this.#syncing = true;
+    try {
+      for (const repository of this.#config.repositories) {
+        if (signal?.aborted) break;
+        try {
+          await this.sync(repository);
+        } catch (error) {
+          log(`github-writer: syncing ${repository.owner}/${repository.name} failed: ${message(error)}`);
+        }
       }
+    } finally {
+      this.#syncing = false;
     }
   }
 
   /** Takes in the bundle, checks it against the rules, and pushes its one branch to GitHub. */
   async push(repository: WriterRepository, branch: string, bundle: Uint8Array): Promise<PushResult> {
-    await this.#checkBranch(repository, branch);
+    const commands = writerGit(this.#gitTimeoutMs);
+    await this.#checkBranch(repository, branch, commands);
+    const { runGit, git } = commands;
     return this.#locked(repository, async () => {
-      await this.#fetch(repository);
+      await this.#fetch(repository, commands);
       const mirror = mirrorPath(this.#config, repository);
-      const sha = await this.#takeIn(repository, branch, bundle);
+      const sha = await this.#takeIn(repository, branch, bundle, commands);
       const base = `refs/heads/${repository.defaultBranch}`;
       const ahead = Number(await git(mirror, ["rev-list", "--count", `${base}..${sha}`]));
       if (ahead === 0) throw new WriterError(400, `Nothing to push: ${branch} has no commits that ${repository.defaultBranch} does not have.`);
@@ -165,7 +175,7 @@ export class GitHubWriter {
     }
   }
 
-  async #checkBranch(repository: WriterRepository, branch: string): Promise<void> {
+  async #checkBranch(repository: WriterRepository, branch: string, { runGit } = writerGit(this.#gitTimeoutMs)): Promise<void> {
     if (branch === repository.defaultBranch) {
       throw new WriterError(403, `The default branch (${branch}) may not be written to. Work on a branch starting with ${repository.branchPrefix}.`);
     }
@@ -177,7 +187,7 @@ export class GitHubWriter {
   }
 
   /** Fetches the bundle's one branch into the mirror and returns its commit. */
-  async #takeIn(repository: WriterRepository, branch: string, bundle: Uint8Array): Promise<string> {
+  async #takeIn(repository: WriterRepository, branch: string, bundle: Uint8Array, { git, runGit }: WriterGit): Promise<string> {
     const mirror = mirrorPath(this.#config, repository);
     const dir = mkdtempSync(join(tmpdir(), "github-writer-"));
     const file = join(dir, "push.bundle");
@@ -200,13 +210,17 @@ export class GitHubWriter {
       if ((await git(mirror, ["cat-file", "-t", sha])) !== "commit") throw new WriterError(400, `refs/heads/${branch} in the bundle is not a commit.`);
       return sha;
     } finally {
-      await runGit(mirror, ["update-ref", "-d", incoming]);
-      rmSync(dir, { recursive: true, force: true });
+      try {
+        // Cleanup has its own short budget even if the operation expired.
+        await writerGit(5_000).git(mirror, ["update-ref", "-d", incoming]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     }
   }
 
   /** Makes the mirror if it is missing, and fetches every branch from GitHub into it as is. */
-  async #fetch(repository: WriterRepository): Promise<void> {
+  async #fetch(repository: WriterRepository, { git, runGit }: WriterGit): Promise<void> {
     const mirror = mirrorPath(this.#config, repository);
     if (!existsSync(join(mirror, "HEAD"))) {
       mkdirSync(dirname(mirror), { recursive: true });

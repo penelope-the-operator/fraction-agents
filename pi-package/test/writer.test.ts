@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import type { Server } from "node:http";
+import { request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { createGitHubWriterExtension } from "../extensions/github-writer.ts";
 import type { PiApi, ToolContext, ToolDefinition } from "../lib/pi.ts";
@@ -19,6 +21,7 @@ const PREFIX = "vuln-responder/";
 const BASIC = Buffer.from(`x-access-token:${FAKE_TOKEN}`).toString("base64");
 
 interface Setup {
+  writer: GitHubWriter;
   dir: string;
   config: WriterConfig;
   wiki: WriterRepository;
@@ -50,7 +53,7 @@ function bareRemote(dir: string, name: string, files: Record<string, string>): s
   return remote;
 }
 
-async function setUp(overrides: Record<string, unknown> = {}, infraOverrides: Record<string, unknown> = {}): Promise<Setup> {
+async function setUp(overrides: Record<string, unknown> = {}, infraOverrides: Record<string, unknown> = {}, gitTimeoutMs?: number): Promise<Setup> {
   const wikiFixture = makeFixture();
   const dir = wikiFixture.dir;
   const infraRemote = bareRemote(dir, "infra", { "security/vex/README.md": "vex\n", "apps/a.yaml": "a: 1\n" });
@@ -82,6 +85,7 @@ async function setUp(overrides: Record<string, unknown> = {}, infraOverrides: Re
   const logs: string[] = [];
   const writer = new GitHubWriter({
     config,
+    gitTimeoutMs,
     github: (repository) => (repository.name === "wiki" ? github.wiki : github.infra),
     log: (line) => logs.push(line),
   });
@@ -98,6 +102,7 @@ async function setUp(overrides: Record<string, unknown> = {}, infraOverrides: Re
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
+    writer,
     dir,
     config,
     wiki,
@@ -155,6 +160,87 @@ async function postBundle(setup: Setup, repository: string, branch: string, body
   const json = (await response.json()) as { error?: string };
   return { status: response.status, error: json.error ?? "" };
 }
+
+describe("github-writer: work bounds", () => {
+  it("stops a stuck push and its TERM-resistant helper, then syncs the actual remote outcome", { timeout: 15_000 }, async () => {
+    const setup = await setUp({}, {}, 1_500);
+    const branch = `${PREFIX}ctx-1`;
+    const cwd = await agentClone(setup, setup.wiki, branch);
+    const sha = commit(cwd, { "wiki/topics/b.md": "# B\n" }, "add b");
+    // The remote already moved its ref but the client hasn't heard back. Keep the hook finite even on regression.
+    writeFileSync(join(setup.remotes.wiki, "hooks/post-receive"), `#!/bin/sh
+trap '' TERM
+echo started >> attempts
+i=0
+while [ "$i" -lt 160 ]; do
+  echo tick >> heartbeat
+  sleep 0.05
+  i=$((i+1))
+done
+`, { mode: 0o755 });
+    const result = await postBundle(setup, "example/wiki", branch, bundle(cwd, `refs/heads/${branch}`));
+    assert.equal(result.status, 504);
+    assert.match(result.error, /git push timed out.*check the remote/);
+    const heartbeat = () => readFileSync(join(setup.remotes.wiki, "heartbeat"), "utf8");
+    const stopped = heartbeat();
+    assert.ok(stopped.length < 160 * "tick\n".length, "hook ran to completion instead of being stopped");
+    await setup.client.sync(setup.wiki);
+    assert.equal(git(mirrorPath(setup.config, setup.wiki), "rev-parse", `refs/heads/${branch}`), sha);
+    await delay(250);
+    assert.equal(heartbeat(), stopped);
+    assert.equal(readFileSync(join(setup.remotes.wiki, "attempts"), "utf8"), "started\n");
+  });
+
+  it("rejects before 100 Continue, serves health, and frees slots after abort and error", { timeout: 10_000 }, async (t) => {
+    const setup = await setUp();
+    function upload() {
+      const req = request(`${setup.url}/repos/example/wiki/pulls`, {
+        method: "POST", headers: { expect: "100-continue", "content-length": "1" },
+      });
+      t.after(() => req.destroy());
+      req.flushHeaders();
+      return req;
+    }
+    const first = upload();
+    await once(first, "continue");
+    const second = upload();
+    await once(second, "continue");
+    const third = upload();
+    third.on("continue", () => assert.fail("accepted an excess body"));
+    const [response] = await once(third, "response");
+    assert.equal(response.statusCode, 503);
+    response.resume();
+    third.end();
+    assert.equal((await fetch(`${setup.url}/healthz`)).status, 200);
+    await assert.rejects(setup.client.sync(setup.infra), /busy/);
+    first.on("error", () => {});
+    first.destroy();
+    second.end("{");
+    const [bad] = await once(second, "response");
+    assert.equal(bad.statusCode, 400);
+    bad.resume();
+    await Promise.all([setup.client.sync(setup.infra), setup.client.sync(setup.wiki)]);
+  });
+
+  it("skips ticks during a slow sync pass and accepts the next tick after failure", async (t) => {
+    const { writer } = await setUp();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const sync = t.mock.method(writer, "sync", async () => {
+      await gate;
+      throw new Error("offline");
+    });
+    const pass = () => writer.syncAll(() => {});
+    const first = pass();
+    await Promise.all([pass(), pass(), pass()]);
+    assert.equal(sync.mock.callCount(), 1);
+    release();
+    await first;
+    assert.equal(sync.mock.callCount(), 2);
+    await pass();
+    assert.equal(sync.mock.callCount(), 4);
+  });
+});
 
 describe("github-writer: the mirror", () => {
   it("makes a read-only mirror the agent clones without credentials", async () => {

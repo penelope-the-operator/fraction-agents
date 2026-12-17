@@ -7,6 +7,8 @@ import { WriterError, type GitHubWriter } from "./writer.ts";
 /** The largest JSON body the sidecar reads (a pull request's title and body). */
 const MAX_JSON_BYTES = 1024 * 1024;
 
+const MAX_ACTIVE = 2;
+
 const REPOSITORY_ROUTE = /^\/repos\/([^/]+)\/([^/]+)\/(sync|push|pulls)$/;
 
 /**
@@ -19,16 +21,28 @@ const REPOSITORY_ROUTE = /^\/repos\/([^/]+)\/([^/]+)\/(sync|push|pulls)$/;
  *   POST /repos/<owner>/<name>/pulls               body: {"branch", "title"?, "body"?}; opens or updates
  *   GET  /repos/<owner>/<name>/pulls?branch=<b>    the branch's latest pull request
  *
- * Answers are JSON; a refusal is `{"error": "<message>"}` with a 4xx, a failure on GitHub's side a 502.
+ * Answers are JSON; a refusal is `{"error": "<message>"}` with a 4xx, overload a 503, Git timeout a 504.
  */
 export function createWriterServer(
   writer: GitHubWriter,
   options: { config: WriterConfig; log?: (line: string) => void },
 ): Server {
   const log = options.log ?? ((line: string) => console.error(line));
-  return createServer((req, res) => {
+  let active = 0;
+  const server = createServer();
+  function dispatch(req: IncomingMessage, res: ServerResponse) {
     const started = Date.now();
     const url = new URL(req.url ?? "/", "http://localhost");
+    const counted = url.pathname !== "/healthz";
+    if (counted && active >= MAX_ACTIVE) {
+      res.setHeader("connection", "close");
+      send(res, 503, { error: "GitHub writer busy. Request not accepted." });
+      req.resume(); // discard in-flight bytes without collecting a body
+      log(`${req.method} ${url.pathname} 503 busy`);
+      return;
+    }
+    if (counted) active++;
+    if (req.headers.expect?.toLowerCase() === "100-continue") res.writeContinue();
     handle(writer, options.config, req, url)
       .then(({ status, body }) => {
         send(res, status, body);
@@ -41,8 +55,15 @@ export function createWriterServer(
         const detail = error instanceof Error ? error.message : String(error);
         log(`${req.method} ${url.pathname} ${status} ${Date.now() - started}ms: ${detail.split("\n")[0]}`);
         req.resume();
+      })
+      .finally(() => {
+        // A disconnected client does not cancel work already holding or waiting for a mirror.
+        if (counted) active--;
       });
-  });
+  }
+  server.on("request", dispatch);
+  server.on("checkContinue", dispatch);
+  return server;
 }
 
 async function handle(

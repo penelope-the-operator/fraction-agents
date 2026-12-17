@@ -25,11 +25,12 @@ const server = createWriterServer(writer, { config });
 server.listen(config.port, "127.0.0.1", () => {
   console.error(`github-writer: listening on 127.0.0.1:${config.port} for ${config.repositories.map((r) => `${r.owner}/${r.name}`).join(", ")}`);
 });
-let syncing = writer.syncAll();
-const timer = setInterval(() => {
-  syncing = syncing.then(() => writer.syncAll());
-}, config.syncIntervalSeconds * 1000);
+const shutdown = new AbortController();
+const sync = () => void writer.syncAll(console.error, shutdown.signal);
+sync();
+const timer = setInterval(sync, config.syncIntervalSeconds * 1000);
 process.on("SIGTERM", () => {
   clearInterval(timer);
-  server.close(() => process.exit(0));
+  shutdown.abort();
+  server.close(); // Let in-flight Git commands finish or reach their deadline before Node exits.
 });
