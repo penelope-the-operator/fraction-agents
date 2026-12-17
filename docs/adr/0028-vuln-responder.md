@@ -219,3 +219,27 @@ All repositories に変えた。本人が GitHub の画面で行った。
 - **今の一覧**: github-writer の設定の例を本番に揃え、17 リポジトリにした。natsumi はアーカイブしたので外し、
   penelope・llm-proxy・release-lag を足した（どれも既定は main、`readOnlyPaths: [".github/"]`）。
 - 「直す PR を有効にした」の mirror の容量（115MB）は、2026-10-28 の 15 リポジトリでの値である。今の一覧では測っていない。
+
+## 追記（2026-12-17）: 解決するまで頼み直されることに合わせる
+
+集計役（vuln-tracker）は、Critical の発見が解決するまで、状況が変わったとき・失敗したとき・7 日ごとに同じ対象を頼み直すことにした
+（vuln-tracker の側の決定）。係はこれに合わせて、次の 3 つを変える。
+
+- **branch の名前は依頼が決める。** 依頼の text の `branch:` の行（`vuln-responder/src-<owner>-<repo>` か `vuln-responder/img-<イメージ>`、
+  末尾に `-2` などが付くこともある）があれば、係は必ずその名前で branch を作り、積む。今までの `vuln-responder/<contextId>` では、
+  context が 7 日で消えると新しい branch になり、同じ対象の PR が二重にできた。名前を対象から決めれば、context を失っても同じ PR を育てる。
+  - その branch の PR がマージ済みか閉じていたら、係は自分で番号を足さず、`failed` で返す。次の名前を決めるのは、世代を状態に持つ集計役である。
+    今までの「番号を足した新しい branch で続ける」は、`branch:` の無い依頼（人が頼んだとき）にだけ残す。
+  - 前の context の worktree が同じ branch を開いたままのことがあるので、切り替えは `git switch --ignore-other-worktrees` で行う。
+    その branch は context の branch ではないので、context を消しても永続の clone に残る。小さいので受け入れる。
+- **返事の末尾に機械向けの塊 `vuln-triage-result/v1` を置く。** `outcome`（`pr`・`renovate-kicked`・`waiting`・`not-needed`・`failed`）と
+  `turn`（`user`・`upstream`・`automation`・`responder`）、`pr`・`renovate-branch`・`reason`。集計役はこれで発見ごとに「誰の番か」を出す。
+  塊が無い返事は失敗として頼み直される。最初の行に PR の URL を書く今までの約束は残す（人が読むのと、古い集計役のため）。
+  発見ごとに結果が分かれても塊は 1 つにし、`pr` → `renovate-kicked` → `failed` → `waiting`（user）→ `waiting`（upstream）→ `not-needed` の順に選ぶ。
+  PR があれば集計役はそれを見て頼むのを止め、失敗は頼み直しにつながり、待ちは長い間隔の頼み直しになるからである。
+- **Renovate を起こす。** `scripts/update-*.sh` に版がある版上げで、Renovate がそれを管理しているのに Renovate の PR がまだ無いときは、
+  github-writer の `renovate-dispatch`（ADR 0027）で Renovate を起こし、`renovate-kicked` を返す。branch の名前は Dependency Dashboard が正だが、
+  fleet-infra は private で係からは issue が読めないことが多いので、`renovate.json` の `groupName`（`renovate/<groupName>`）から決める。
+  - 係の書ける範囲は広げない。`scripts/` は書かせない（理由は ADR 0027 の「Renovate を起こす口」）。
+  - porkadot が render する MetalLB のように Renovate が届かないものは、人の番（`waiting`・`user`）で返し、使う runbook と上げる版を書く。
+

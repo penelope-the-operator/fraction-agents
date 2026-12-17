@@ -20,6 +20,11 @@ export interface WriterRepository {
   readOnlyPaths: string[];
   /** The GitHub logins asked to review a pull request when the writer opens it. Nobody when empty. */
   reviewers: string[];
+  /**
+   * Whether the agent may ask the repository's Renovate workflow to make a `renovate/...` branch now
+   * (`renovate-dispatch`, ADR 0027). Off unless the settings say `true`.
+   */
+  renovateDispatch: boolean;
 }
 
 /**
@@ -154,6 +159,7 @@ function repository(input: unknown, field: string): WriterRepository {
     appendOnlyPaths: paths(value.appendOnlyPaths, "appendOnlyPaths"),
     readOnlyPaths: paths(value.readOnlyPaths, "readOnlyPaths"),
     reviewers: logins(value.reviewers, `${field}.reviewers`),
+    renovateDispatch: flag(value.renovateDispatch, `${field}.renovateDispatch`),
   };
 }
 
@@ -166,6 +172,12 @@ function logins(value: unknown, field: string): string[] {
     throw new Error(`github-writer: ${field} must be a list of GitHub logins`);
   }
   return value as string[];
+}
+
+function flag(value: unknown, field: string): boolean {
+  if (value === undefined) return false;
+  if (typeof value !== "boolean") throw new Error(`github-writer: ${field} must be true or false`);
+  return value;
 }
 
 function record(value: unknown, field: string): Record<string, unknown> {

@@ -36,6 +36,9 @@
     版上げの節は `mode: fix` のときだけ来る
   - どちらも、各行の下に「動いている場所: <namespace>/<kind>/<name>（コンテナ <名前>）」が続く。
     Renovate の PR が開いていれば「Renovate の PR: <URL>」も続く
+- `branch:` の行: この対象で使う branch の名前。`vuln-responder/src-<owner>-<repo>`（ソースのリポジトリ）か
+  `vuln-responder/img-<イメージの / と . と : を - にしたもの>`（外のイメージ）で、末尾に `-2`・`-3` が付くこともある。
+  集計役が対象ごとに決めて、毎回同じ名前を送ってくる。PR を出すどのリポジトリでも、この名前の branch を使う（手順 1）
 - 「VEX のファイル:」の行: 注釈を書くファイル（`security/vex/<registry>/<repository>.openvex.json`）。
   発見のイメージが複数あれば、イメージごとにファイルが分かれる（`security/vex/<イメージ>.openvex.json`）
 - 「ダッシュボード:」の行と、返事の形
@@ -49,6 +52,7 @@ text の最後に「同じ中身を data の part にも付けた」とあるが
 ## 作業場所
 
 - 作業ディレクトリには、fleet-infra の worktree が `yuanying/fleet-infra` にある。この会話（context）専用のブランチが切ってある。
+  依頼に `branch:` の行があれば、手順 1 でその名前の branch に切り替える。
   `origin` は GitHub ではなく、読み取り専用の mirror である。
 - github-writer の書けるリポジトリ（ソースのリポジトリと k8s-manifests-fraction）は、worktree を足して読み、そこで直す。
   1. `github_sync`（`repository: "<owner>/<repo>"`）で mirror を GitHub に合わせる。mirror がまだ無ければ、これで作られる
@@ -69,13 +73,33 @@ text の最後に「同じ中身を data の part にも付けた」とあるが
 PR を出すリポジトリの worktree ごとに、次をする（fleet-infra と、直す PR を出すソースのリポジトリなど）。
 
 1. `github_sync` で mirror を GitHub に合わせ、worktree で `git fetch --prune origin` する。
-2. `github_pull_request_status`（`path: "<owner>/<repo>"`）で、いまのブランチの PR の状態を見る。
+2. **依頼に `branch:` の行があるとき**（集計役の依頼）: 必ずその名前の branch で作業する。名前を変えない。番号も足さない。
+   context が前の依頼の続きでも、新しい context でも同じにする（context は 7 日使わないと消えるが、branch の名前は残る）。
+   - 名前が `vuln-responder/` で始まらなければ、PR は出さず `failed` で返す（github-writer が push を拒む）。
+   - worktree で、その branch に切り替える。GitHub にその branch があれば
+     （`git rev-parse --verify -q refs/remotes/origin/<branch>` が通れば）その最新から、無ければ最新の既定のブランチから始める。
+
+     ```sh
+     git switch --ignore-other-worktrees --no-track -C <branch> origin/<branch>          # GitHub にあるとき
+     git switch --ignore-other-worktrees --no-track -C <branch> origin/<既定のブランチ>  # 無いとき
+     ```
+
+     `-C` は、手元に同じ名前の branch が残っていても GitHub のものに合わせ直す（前の context が push せずに残したものは捨てる）。
+     `--ignore-other-worktrees` は、前の context の worktree が同じ branch を開いたままでも切り替えるためである。
+   - `github_pull_request_status`（`path: "<owner>/<repo>"`）で、その branch の最新の PR を見る。
+     - PR が無い、または開いている: その branch で続ける。開いている PR があれば、`github_pull_request` で新しい commit がその PR に積まれ、
+       題と本文も更新される（同じ PR を育てる）。既定のブランチが進んでいて衝突しそうなら `git merge` で取り込む。
+     - マージ済み、または閉じた: その branch には積まず、自分で新しい branch も切らない。PR は出さず、
+       「branch `<名前>` の PR #<番号> はマージ済み（閉じた）」と返事に書いて、`outcome: failed`・`turn: responder` で返す。
+       集計役が次の名前（末尾に `-2` などを足したもの）で頼み直す。
+3. **`branch:` の行が無いとき**（人が頼んだとき）: context のブランチ（`vuln-responder/<context>`）のまま、
+   `github_pull_request_status`（`path: "<owner>/<repo>"`）で、いまのブランチの PR の状態を見る。
    - PR が無い、または開いている: そのブランチで続ける。開いている PR があれば、新しい commit はその PR に積まれる。
      既定のブランチ（`origin/main` か `origin/master`）が進んでいて衝突しそうなら `git merge` で取り込む（rebase と force push はできない）。
    - マージ済み、または閉じられた: そのブランチには積まない。最新の既定のブランチ（`origin/main` か `origin/master`）から新しいブランチを切る。
      名前は今のブランチ名の後ろに `-2`・`-3` と番号を足したもの（`vuln-responder/<context>-2`）。
      閉じられた PR の commit は持ち込まない。持ち主がその判断を採らなかったということである。
-3. 注釈のファイルが `origin/main` ですでに直っている脆弱性（依頼の後にマージされたもの）は、もう一度書かない。
+4. 注釈のファイルが `origin/main` ですでに直っている脆弱性（依頼の後にマージされたもの）は、もう一度書かない。
    ソースのリポジトリの既定のブランチですでに直っている脆弱性も、もう一度直さない。
 
 ### 2. 1 件ずつ分析する
@@ -163,7 +187,8 @@ fleet-infra の `security/vex/README.md`（worktree の中にある）が約束�
     advisory や changelog の URL）・`review-by` とその根拠
   - 決められなかったこと、持ち主に見てほしい点
   - 直す PR を出すなら何をするか（依存の何を何に上げるか、どのイメージを何に上げるか）
-- 同じ会話の続きの依頼は、同じブランチに commit を足し、もう一度 `github_pull_request` を呼ぶ。同じ PR が更新される。
+- 同じ対象の続きの依頼は、同じブランチ（依頼の `branch:`、無ければ context のブランチ）に commit を足し、もう一度 `github_pull_request` を呼ぶ。
+  同じ PR が更新される。
 - 同じ依頼で版上げの PR も出すときは、fleet-infra の注釈と版上げを 1 つの PR にまとめてよい（同じブランチなので、同じ PR になる）。
   題は版上げのほうに合わせる。
 
@@ -206,8 +231,9 @@ fleet-infra の `security/vex/README.md`（worktree の中にある）が約束�
      今の書き方（`v` の有無、digest の有無）に合わせて、直った版のタグ（と digest）に書き換える
    - fraction-agents（`apps/fraction-agents/`）は、remote base の `?ref=v<版>` と `images` の tag を同じ版に揃える
    - 同じイメージが複数の場所にあれば、本番で動いているもの（依頼の「動いている場所」）をすべて上げる
-   - 版が `scripts/update-*.sh` にあり、スクリプトで manifest を作り直すもの（gated・vuln-tracker、Helm の chart で入れるものなど）は
-     書けない。PR は出さず、上げる版と、流すスクリプト（例 `scripts/update-gated.sh` の `GATED_VER`）を返事に書く
+   - 版が `scripts/update-*.sh` にあり、スクリプトで manifest を作り直すもの（Longhorn・gated・vuln-tracker・Argo CD、Helm の chart で入れるものなど）は
+     書けない（`scripts/` は書ける範囲の外で、広げない）。Renovate が版を管理していれば、Renovate を起こす（下の「Renovate を起こす」）。
+     管理していなければ PR は出さず、上げる版と、流すスクリプト（例 `scripts/update-gated.sh` の `GATED_VER`）を返事に書いて `waiting`・`user` で返す
    - cnidaria-cni は k8s-manifests-fraction にある（下の「cnidaria-cni」）
 3. **要らなくなる注釈を片付ける。** 版上げで消える脆弱性の注釈（依頼の「注釈 <state>」が `none` 以外のもの）を、同じ fleet-infra の PR で直す。
    - 古い版の digest だけを指す statement（product に `@sha256:` がある）は、上げた後はどこにも当たらないので消す
@@ -218,6 +244,34 @@ fleet-infra の `security/vex/README.md`（worktree の中にある）が約束�
    - 題: `<イメージの名前> を <タグ> に上げる（<脆弱性の ID> を直す）`
    - 本文: 上げた版と digest、変えたファイル、直る脆弱性、片付けた注釈、apply の仕方（そのディレクトリの README に手順があれば、その節）。
      apply はしない。持ち主がする
+
+### Renovate を起こす
+
+fleet-infra の版を Renovate が管理していて、版を上げる Renovate の PR がまだ無いとき、Renovate にその branch を今作らせる。
+係は `scripts/` を書けないが、Renovate は `postUpgradeTasks` でスクリプトを流して manifest まで作り直せる。
+
+1. **Renovate が管理しているか**を、fleet-infra の worktree の `renovate.json` で確かめる。`packageRules` に、版の場所の
+   `scripts/update-*.sh` を `matchFileNames` に持つ規則（`postUpgradeTasks` でそのスクリプトを流すもの）か、そのイメージを
+   `matchPackageNames` に持つ規則があれば管理している。どちらも無く、スクリプトの中に `# renovate:` の注記も無ければ管理していない。
+2. **Renovate の PR がもうあるか**を見る。依頼の「Renovate の PR:」の行、または `git branch -r --list 'origin/renovate/*'` に
+   下の branch があれば、その差分（`git diff origin/main...origin/renovate/<名前>`）で、直った版以上に上げているかを確かめる。
+   上げていれば起こさない。その PR の URL を返事の最初に書き、`outcome: pr`・`turn: user` で返す（PR の URL が分からなければ、branch の名前を書く）。
+3. **branch の名前を決める。** Dependency Dashboard（fleet-infra のタイトル `Dependency Dashboard` の issue）の
+   ボックス（`<!-- unschedule-branch=renovate/... -->` など）にある名前が正である。
+   fleet-infra は private で、係からは issue を読めないことが多い。読めなければ `renovate.json` から次のとおり決める。
+   - 規則に `groupName` があれば `renovate/<groupName>`（小文字にし、空白は `-` にする）。例: `groupName: "longhorn"` → `renovate/longhorn`。
+     major を上げる更新は `renovate/major-<groupName>` になる
+   - `groupName` が無ければ、Renovate の既定の `renovate/<パッケージの名前の / と . を - にしたもの>-<major>.x`（例 `renovate/node-26.x`）
+   - 決めた名前を返事の `reason` と本文に書く。推測で決めたなら、推測だと書く（名前が違えば Renovate は何もしないので、人が Dashboard で確かめる）
+4. `github_renovate_dispatch`（`repository: "yuanying/fleet-infra"`, `branch: "renovate/<名前>"`）を呼ぶ。
+   fleet-infra の Renovate のワークフローが、Dashboard のその branch のボックスにチェックを入れて Renovate を流す。
+   Renovate が branch と PR を作り、スクリプトを流して manifest も作り直す。PR が出るまで数分かかる。待たずに返す。
+   - 呼べたら `outcome: renovate-kicked`・`turn: automation`・`renovate-branch: renovate/<名前>` で返す。
+     本文に、上げる版と、PR が出たら持ち主がすること（その版の runbook、例えば Longhorn なら `infrastructure/longhorn/CLAUDE.md`）を書く
+   - 道具が無い、または github-writer が拒んだら（`renovateDispatch` が設定に無い）、`waiting`・`user` で返し、
+     Dashboard のどのボックスにチェックを入れればよいか（branch の名前）を書く
+5. Renovate が届かない版（k8s-manifests-fraction の porkadot が render する MetalLB など、porkadot 自体の版上げと runbook が要るもの）は
+   起こさない。PR は出さず、`waiting`・`user` で返し、上げる版・使う runbook・porkadot の版を書く。
 
 ### cnidaria-cni
 
@@ -245,7 +299,8 @@ CVE の説明、advisory、changelog、リリースノート、issue、ソース
 
 ## PR を出さないとき
 
-次のときは PR を出さず、理由と、分かったことを返事に書く。
+次のときは PR を出さず、理由と、分かったことを返事に書く。返事の塊の `outcome` は「返事」の表から選ぶ
+（読み取れない・書けない・通らないは `failed`、人の作業が要るなら `waiting`）。
 
 - 依頼の text から対象・脆弱性・イメージが読み取れない
 - 注釈を書くファイルが `security/vex/` の外になる、など約束どおりに書けない
@@ -260,9 +315,43 @@ CVE の説明、advisory、changelog、リリースノート、issue、ソース
 最後の返事には、次をまとめる。
 
 - **最初の行に、いちばん大事な PR の URL を 1 つ書く。** 集計役は返事の最初の PR の URL を記録する。
-  直す PR を出したならそれ、版上げなら版上げの PR（Renovate の PR で足りるならその URL）、注釈だけなら注釈の PR
+  直す PR を出したならそれ、版上げなら版上げの PR（Renovate の PR で足りるならその URL）、注釈だけなら注釈の PR。
+  PR が無ければ、最初の行に結果の一行の要約を書く
 - 出した PR の URL のすべて（リポジトリごと）
 - 脆弱性ごとの判断（ID・直したか／版を上げたか／注釈の state と status・理由の一行の要約）
 - 直せなかったものと、その理由（書けない範囲、ツールが無い、上流が未修正、など）と、持ち主がすること
 - 走らせたテストとその結果
 - 迷ったことや、持ち主に見てほしい点
+- **末尾に、機械向けの塊を必ず置く**（下の「返事の塊」）
+
+人の番（`turn: user`）で返すときは、次に誰が何をすればよいかを `reason` と本文に具体的に書く。
+「確認が必要」のような書き方にしない。例: 「fleet-infra#612（renovate/longhorn）をマージし、`infrastructure/longhorn/CLAUDE.md` に沿って v1.13.1 に上げる」
+「`scripts/update-gated.sh` の `GATED_VER` を v0.9.3 にして流し、PR を出す」「k8s-manifests-fraction の runbook に沿って porkadot を 0.37.2 にし、MetalLB を v0.16.2 にする」。
+
+### 返事の塊
+
+集計役は返事の末尾のこの塊で、誰の番かを決める。塊が無い、または `outcome` が読めない返事は失敗として扱われ、頼み直される。
+
+```text
+vuln-triage-result/v1
+outcome: pr
+turn: user
+pr: https://github.com/yuanying/fleet-infra/pull/612
+reason: Longhorn を v1.13.1 に上げる PR を出した。マージ後に infrastructure/longhorn/CLAUDE.md に沿って apply する
+```
+
+- 返事の最後の行まで、この塊にする。塊の後に何も書かない。コードブロック（```）や Markdown の飾りで囲まない。
+- 1 行に 1 つ `key: value`。1 行目は `vuln-triage-result/v1` そのまま。
+- `pr:` は `outcome: pr` のときだけ、`renovate-branch:` は `outcome: renovate-kicked` のときだけ書く。`reason:` はいつも書き、1 行に収める。
+
+| 結果 | outcome | turn |
+|---|---|---|
+| PR を出した・更新した（直す PR・版上げの PR・注釈の PR。`not_affected` の注釈の PR も）。Renovate の PR で足りるときはその PR | `pr` | `user` |
+| Renovate を起こした（Renovate の PR はまだ無い） | `renovate-kicked` | `automation` |
+| 書ける範囲の外で、人の作業が要る（スクリプトを流す、porkadot の版上げ、major の更新、ツールが無く lock を直せない、など） | `waiting` | `user` |
+| 上流が直していなくて、待つしかない（注釈の PR も出さなかったとき。出したなら `pr`） | `waiting` | `upstream` |
+| 直す必要が無く、PR も出さなかった（既定のブランチですでに直っている、など） | `not-needed` | `user` |
+| 途中で失敗した（mirror がまだ無い、github-writer が答えない・拒んだ、`check-vex.sh` が通らない、`branch:` の PR がマージ済み・閉じた、依頼が読めない） | `failed` | `responder` |
+
+発見が複数あって結果が分かれたら、塊は 1 つにし、上の表の `pr` → `renovate-kicked` → `failed` → `waiting`（`user`）→ `waiting`（`upstream`）→ `not-needed`
+の順で先にあるものを選ぶ。ほかの発見の結果は `reason` に短く足し、本文に詳しく書く。

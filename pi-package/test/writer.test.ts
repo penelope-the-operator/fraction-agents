@@ -431,6 +431,33 @@ describe("github-writer: pull requests", () => {
   });
 });
 
+// Waking Renovate for a branch (contract H): the agent may not write scripts/, so it asks Renovate to make the bump.
+describe("github-writer: waking Renovate", () => {
+  it("refuses a repository whose settings do not allow it", async () => {
+    const setup = await setUp();
+    await assert.rejects(setup.client.renovateDispatch(setup.infra, "renovate/longhorn"), /renovateDispatch/);
+    assert.deepEqual(setup.github.infra.dispatches, []);
+  });
+
+  it("refuses a branch that is not a Renovate branch", async () => {
+    const setup = await setUp({}, { renovateDispatch: true });
+    for (const branch of ["main", "renovate/Longhorn", "renovate/a/b", "renovate/", "vuln-responder/x"]) {
+      await assert.rejects(setup.client.renovateDispatch(setup.infra, branch), /renovate\//, branch);
+    }
+    assert.deepEqual(setup.github.infra.dispatches, []);
+  });
+
+  it("asks GitHub to run Renovate for the branch, through the agent's tool", async () => {
+    const setup = await setUp({}, { renovateDispatch: true });
+    const dir = agentDir(setup, { "github-writer.json": setup.config });
+    const pi = new FakePi();
+    createGitHubWriterExtension({ env: { PI_CODING_AGENT_DIR: dir }, client: () => setup.client })(pi);
+    const said = await pi.call("github_renovate_dispatch", { repository: "example/infra", branch: "renovate/longhorn" }, setup.dir);
+    assert.match(said, /renovate\/longhorn/);
+    assert.deepEqual(setup.github.infra.dispatches, [{ eventType: "renovate-unschedule", clientPayload: { branch: "renovate/longhorn" } }]);
+  });
+});
+
 describe("github-writer: what it does not do", () => {
   it("has no way to merge, delete a branch or change the repository", async () => {
     const setup = await setUp();

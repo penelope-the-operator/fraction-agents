@@ -77,6 +77,10 @@ before(async () => {
       return send(422, { message: "Reviews may only be requested from collaborators." });
     }
     if (req.method === "PUT" && path === "/repos/example/wiki/pulls/4/merge") return send(200, { merged: true, message: "Pull Request successfully merged" });
+    if (req.method === "POST" && path === "/repos/example/wiki/dispatches") {
+      res.writeHead(204);
+      return res.end();
+    }
     if (req.method === "PUT" && path === "/repos/example/wiki/pulls/5/merge") return send(405, { message: "Pull Request is not mergeable" });
     return send(404, { message: "Not Found" });
   });
@@ -169,6 +173,16 @@ describe("GitHub App client", () => {
       merged: false,
       message: "Pull Request is not mergeable",
     });
+  });
+
+  // Guards the repository_dispatch that fleet-infra's Renovate workflow listens for (contract H).
+  it("sends a repository dispatch with the event type and the client payload", async () => {
+    seen.length = 0;
+    const app = new GitHubApp(config());
+    await app.dispatchRepositoryEvent("renovate-unschedule", { branch: "renovate/longhorn" });
+    const sent = seen.find((s) => s.path === "/repos/example/wiki/dispatches");
+    assert.equal(sent?.method, "POST");
+    assert.deepEqual(sent?.body, { event_type: "renovate-unschedule", client_payload: { branch: "renovate/longhorn" } });
   });
 
   it("reports API errors without the token", async () => {

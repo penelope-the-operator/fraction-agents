@@ -50,6 +50,14 @@ export class WriterClient {
     };
   }
 
+  /** Asks the repository's Renovate workflow to make the `renovate/...` branch now. */
+  async renovateDispatch(repository: Pick<WriterRepository, "owner" | "name">, branch: string): Promise<{ branch: string; eventType: string }> {
+    return (await this.#call("POST", `${repoPath(repository)}/renovate-dispatch`, JSON.stringify({ branch }), "application/json")) as {
+      branch: string;
+      eventType: string;
+    };
+  }
+
   /** The branch's latest pull request, or `undefined` if it never had one. */
   async latestPullRequest(repository: Pick<WriterRepository, "owner" | "name">, branch: string): Promise<PullRequestSummary | undefined> {
     const response = await this.#request("GET", `${repoPath(repository)}/pulls?${new URLSearchParams({ branch })}`);
@@ -179,6 +187,19 @@ export async function pullRequestStatusWorkspace(config: WriterConfig, client: W
   if (!pull) return `The branch ${branch} has no pull request in ${repository.owner}/${repository.name}.`;
   const state = pull.state === "open" ? "is open" : pull.merged ? "was merged" : "was closed without merging";
   return `Pull request #${pull.number} (${pull.url}) of ${branch} ${state}. Title: ${pull.title}`;
+}
+
+/** Wakes Renovate for a `renovate/...` branch of one repository (`owner/name`) whose settings allow it. */
+export async function renovateDispatch(config: WriterConfig, client: WriterClient, name: string, branch: string): Promise<string> {
+  const repository = config.repositories.find((candidate) => `${candidate.owner}/${candidate.name}`.toLowerCase() === name.toLowerCase());
+  if (!repository) {
+    throw new Error(`${name} is not one of the repositories: ${config.repositories.map((r) => `${r.owner}/${r.name}`).join(", ")}.`);
+  }
+  await client.renovateDispatch(repository, branch);
+  return (
+    `Asked ${repository.owner}/${repository.name}'s Renovate workflow to make ${branch} now. ` +
+    "Renovate opens or updates its pull request in a few minutes if the Dependency Dashboard has that branch; nothing happens if it does not."
+  );
 }
 
 /** Brings the mirror of one repository (`owner/name`), or of every repository, up to date with GitHub. */
