@@ -769,8 +769,11 @@ HTTP の口は `127.0.0.1:<port>` にだけ開く。答えは JSON で、拒ん�
 - mirror を `file://<mirrorDir>/<owner>/<name>.git` で clone し、そこで作業する。資格は要らない。
 - `github_push`: 作業ディレクトリ（引数 `path` で変えられる）の clone の `origin` から対象のリポジトリを決め、mirror を合わせて fetch し、
   mirror に無い commit だけの bundle を作って送る。commit していない変更があれば送らない。
-- `github_pull_request`: push してから PR を作る、または更新する。引数は `path`・`title`・`body`。
-- `github_pull_request_status`: clone の今のブランチの最新の PR が、開いている・マージ済み・閉じた・無い、のどれかを返す（ADR 0028）。
+- `github_pull_request`: push してから PR を作る、または更新する。引数は `path`・`branch`・`title`・`body`。
+- `github_push`・`github_pull_request`・`github_pull_request_status` の引数 `branch` は、GitHub の側の branch の名前である。
+  省けば clone の今のブランチと同じ名前。渡せば、手元のブランチの名前は変えずに、HEAD をその branch へ push する（ADR 0028 の追記 2026-12-17）。
+- `github_pull_request_status`: clone の今のブランチ（か `branch`）の最新の PR が、開いている・マージ済み・閉じた・無い、のどれかを URL つきで返す（ADR 0028）。
+  `renovateDispatch: true` のリポジトリでは、`renovate/...` の branch の PR も読める。
   マージ済みか閉じた PR のブランチには積まず、最新の既定のブランチから新しいブランチで続ける。
 - `github_sync`: mirror を GitHub に合わせる。引数 `repository`（`owner/name`）を省けば全部。そのあと clone で `git fetch origin` する。
 - `github_renovate_dispatch`: 引数 `repository`（`owner/name`）と `branch`（`renovate/<名前>`）。そのリポジトリの Renovate に、

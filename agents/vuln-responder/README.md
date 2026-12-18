@@ -64,7 +64,7 @@ github-writer の設定（`github-writer.json` の `repositories`）だけで、
   `node /opt/fraction-agents/pi-package/bin/workspace.ts add . <owner>/<repo>` で同じ形の worktree を足す。
   永続の clone は context をまたいで共有する。context は対象ごとに 1 つなので、同じ対象の次の依頼は同じ worktree を使う。
 - 集計役の依頼の text には `branch:` の行があり、係はその名前の branch（`vuln-responder/src-<owner>-<repo>` か
-  `vuln-responder/img-<イメージ>`）に切り替えて PR を出す・積む。context が消えても同じ PR を育てる。その branch の PR が
+  `vuln-responder/img-<イメージ>`）へ push して PR を出す・積む。手元の branch は context ごとのままで、切り替えない。context が消えても同じ PR を育てる。その branch の PR が
   マージ済みか閉じていれば `failed` を返し、集計役が次の名前（`-2` など）で頼み直す（ADR 0028 の追記 2026-12-17）。
 - 返事の末尾には機械向けの塊 `vuln-triage-result/v1`（`outcome`・`turn`・`pr`・`renovate-branch`・`reason`）を必ず置く。
   集計役はこれで誰の番かを決める。形は AGENTS.md の「返事の塊」。

@@ -343,6 +343,19 @@ describe("github-writer: pull requests", () => {
     assert.equal(remoteBranch(setup.remotes.infra, `${PREFIX}ctx-1`), head);
   });
 
+  // Contexts keep their own local branches; only the branch on GitHub is shared (contract H, review of #111).
+  it("pushes the local branch to the GitHub branch it is told, and opens the pull request from there", async () => {
+    const setup = await setUp();
+    const cwd = await agentClone(setup, setup.infra);
+    const head = commit(cwd, { "security/vex/a.openvex.json": "{}\n" }, "vex");
+    const target = `${PREFIX}src-example-app`;
+    assert.match(await pullRequestWorkspace(setup.config, setup.client, cwd, { title: "VEX", branch: target }), /Opened pull request #1/);
+    assert.equal(remoteBranch(setup.remotes.infra, target), head);
+    assert.equal(remoteBranch(setup.remotes.infra, `${PREFIX}ctx-1`), undefined);
+    assert.equal(setup.github.infra.pulls[0]?.head, target);
+    assert.equal(git(cwd, "branch", "--show-current"), `${PREFIX}ctx-1`);
+  });
+
   it("needs a title for a new pull request", async () => {
     const setup = await setUp();
     const cwd = await agentClone(setup, setup.infra);
@@ -445,6 +458,16 @@ describe("github-writer: waking Renovate", () => {
       await assert.rejects(setup.client.renovateDispatch(setup.infra, branch), /renovate\//, branch);
     }
     assert.deepEqual(setup.github.infra.dispatches, []);
+  });
+
+  it("tells the state of a Renovate branch's pull request where Renovate may be woken", async () => {
+    const setup = await setUp({}, { renovateDispatch: true });
+    await setup.github.infra.createPullRequest({ title: "Update longhorn", body: "", head: "renovate/longhorn", base: "main" });
+    const dir = agentDir(setup, { "github-writer.json": setup.config });
+    const pi = new FakePi();
+    createGitHubWriterExtension({ env: { PI_CODING_AGENT_DIR: dir }, client: () => setup.client })(pi);
+    const cwd = await agentClone(setup, setup.infra);
+    assert.match(await pi.call("github_pull_request_status", { branch: "renovate/longhorn" }, cwd), /#1 \(https:\/\/\S+\) of renovate\/longhorn is open/);
   });
 
   it("asks GitHub to run Renovate for the branch, through the agent's tool", async () => {

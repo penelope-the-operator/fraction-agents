@@ -52,6 +52,11 @@ export function createGitHubWriterExtension(options: GitHubWriterOptions = {}): 
     const pathParameter = Type.Optional(
       Type.String({ description: "The clone to work on, relative to the working directory. Defaults to the working directory." }),
     );
+    const branchParameter = Type.Optional(
+      Type.String({
+        description: "The branch on GitHub, when it is not named like the clone's current branch (e.g. the branch a request names). The local branch keeps its name.",
+      }),
+    );
 
     pi.registerTool({
       name: "github_push",
@@ -63,9 +68,9 @@ export function createGitHubWriterExtension(options: GitHubWriterOptions = {}): 
       promptGuidelines: [
         "Commit with git, then publish with github_push or github_pull_request. git push does not work in bash: there are no GitHub credentials there.",
       ],
-      parameters: Type.Object({ path: pathParameter }),
-      async execute(_id: string, params: { path?: string }, _signal: unknown, _onUpdate: unknown, ctx: ToolContext) {
-        return text(await pushWorkspace(config, client, where(ctx, params)));
+      parameters: Type.Object({ path: pathParameter, branch: branchParameter }),
+      async execute(_id: string, params: { path?: string; branch?: string }, _signal: unknown, _onUpdate: unknown, ctx: ToolContext) {
+        return text(await pushWorkspace(config, client, where(ctx, params), params.branch));
       },
     });
 
@@ -80,12 +85,13 @@ export function createGitHubWriterExtension(options: GitHubWriterOptions = {}): 
       ],
       parameters: Type.Object({
         path: pathParameter,
+        branch: branchParameter,
         title: Type.Optional(Type.String({ description: "The pull request's title." })),
         body: Type.Optional(Type.String({ description: "What changed and why, in Markdown." })),
       }),
       async execute(
         _id: string,
-        params: { path?: string; title?: string; body?: string },
+        params: { path?: string; branch?: string; title?: string; body?: string },
         _signal: unknown,
         _onUpdate: unknown,
         ctx: ToolContext,
@@ -99,11 +105,11 @@ export function createGitHubWriterExtension(options: GitHubWriterOptions = {}): 
       name: "github_pull_request_status",
       label: "State of the pull request",
       description:
-        "Tell whether the latest pull request of a clone's current branch is open, merged, or closed without merging, or that it has none. A merged or closed pull request takes no more commits: work on a new branch from the latest default branch.",
+        "Tell whether the latest pull request of a clone's current branch (or of the branch on GitHub given) is open, merged, or closed without merging, with its URL, or that it has none. A merged or closed pull request takes no more commits: work on a new branch from the latest default branch. A renovate/... branch can be asked about where Renovate may be woken.",
       promptSnippet: "Tell the state of the pull request of a clone's branch",
-      parameters: Type.Object({ path: pathParameter }),
-      async execute(_id: string, params: { path?: string }, _signal: unknown, _onUpdate: unknown, ctx: ToolContext) {
-        return text(await pullRequestStatusWorkspace(config, client, where(ctx, params)));
+      parameters: Type.Object({ path: pathParameter, branch: branchParameter }),
+      async execute(_id: string, params: { path?: string; branch?: string }, _signal: unknown, _onUpdate: unknown, ctx: ToolContext) {
+        return text(await pullRequestStatusWorkspace(config, client, where(ctx, params), params.branch));
       },
     });
 

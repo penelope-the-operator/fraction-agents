@@ -173,7 +173,8 @@ export class GitHubWriter {
 
   /** The branch's most recent pull request, whatever its state. */
   async latestPullRequest(repository: WriterRepository, branch: string): Promise<PullRequest | undefined> {
-    await this.#checkBranch(repository, branch);
+    // Reading the state of Renovate's pull request is allowed where the agent may wake Renovate.
+    if (!(repository.renovateDispatch && RENOVATE_BRANCH.test(branch))) await this.#checkBranch(repository, branch);
     return this.#onGitHub(() => this.#client(repository).latestPullRequest(branch));
   }
 

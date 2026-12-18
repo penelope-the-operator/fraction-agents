@@ -52,7 +52,7 @@ text の最後に「同じ中身を data の part にも付けた」とあるが
 ## 作業場所
 
 - 作業ディレクトリには、fleet-infra の worktree が `yuanying/fleet-infra` にある。この会話（context）専用のブランチが切ってある。
-  依頼に `branch:` の行があれば、手順 1 でその名前の branch に切り替える。
+  依頼に `branch:` の行があっても、この手元のブランチは切り替えない。push する先（GitHub の branch）だけをその名前にする（手順 1）。
   `origin` は GitHub ではなく、読み取り専用の mirror である。
 - github-writer の書けるリポジトリ（ソースのリポジトリと k8s-manifests-fraction）は、worktree を足して読み、そこで直す。
   1. `github_sync`（`repository: "<owner>/<repo>"`）で mirror を GitHub に合わせる。mirror がまだ無ければ、これで作られる
@@ -73,25 +73,32 @@ text の最後に「同じ中身を data の part にも付けた」とあるが
 PR を出すリポジトリの worktree ごとに、次をする（fleet-infra と、直す PR を出すソースのリポジトリなど）。
 
 1. `github_sync` で mirror を GitHub に合わせ、worktree で `git fetch --prune origin` する。
-2. **依頼に `branch:` の行があるとき**（集計役の依頼）: 必ずその名前の branch で作業する。名前を変えない。番号も足さない。
-   context が前の依頼の続きでも、新しい context でも同じにする（context は 7 日使わないと消えるが、branch の名前は残る）。
+2. **依頼に `branch:` の行があるとき**（集計役の依頼）: GitHub の branch は必ずその名前にする。名前を変えない。番号も足さない。
+   context が前の依頼の続きでも、新しい context でも同じにする（context は 7 日使わないと消えるが、GitHub の branch は残る）。
    - 名前が `vuln-responder/` で始まらなければ、PR は出さず `failed` で返す（github-writer が push を拒む）。
-   - worktree で、その branch に切り替える。GitHub にその branch があれば
-     （`git rev-parse --verify -q refs/remotes/origin/<branch>` が通れば）その最新から、無ければ最新の既定のブランチから始める。
-
-     ```sh
-     git switch --ignore-other-worktrees --no-track -C <branch> origin/<branch>          # GitHub にあるとき
-     git switch --ignore-other-worktrees --no-track -C <branch> origin/<既定のブランチ>  # 無いとき
-     ```
-
-     `-C` は、手元に同じ名前の branch が残っていても GitHub のものに合わせ直す（前の context が push せずに残したものは捨てる）。
-     `--ignore-other-worktrees` は、前の context の worktree が同じ branch を開いたままでも切り替えるためである。
-   - `github_pull_request_status`（`path: "<owner>/<repo>"`）で、その branch の最新の PR を見る。
-     - PR が無い、または開いている: その branch で続ける。開いている PR があれば、`github_pull_request` で新しい commit がその PR に積まれ、
-       題と本文も更新される（同じ PR を育てる）。既定のブランチが進んでいて衝突しそうなら `git merge` で取り込む。
+   - **手元の branch は context のもの（worktree に最初から切ってある `vuln-responder/<context>`）のまま使い、切り替えない。**
+     永続の clone は context どうしで共有しているので、手元で依頼の名前の branch を作ると、ほかの context の worktree と
+     同じ ref を取り合い、ほかの context の commit を消すことがある。GitHub の branch の名前は、github-writer の道具の `branch` で渡す。
+   - `github_pull_request_status`（`path: "<owner>/<repo>"`, `branch: "<依頼の branch>"`）で、その branch の最新の PR を見る。
      - マージ済み、または閉じた: その branch には積まず、自分で新しい branch も切らない。PR は出さず、
        「branch `<名前>` の PR #<番号> はマージ済み（閉じた）」と返事に書いて、`outcome: failed`・`turn: responder` で返す。
        集計役が次の名前（末尾に `-2` などを足したもの）で頼み直す。
+     - PR が無い、または開いている: 続ける。PR が無いのに GitHub に branch だけがあるのは、前の依頼で push の後に PR を作れなかったときである。
+       そのまま続け、最後に PR を作る。
+   - 手元の branch を、GitHub の branch の最新（ほかの context が push したものも含む）に合わせてから作業する。
+     GitHub にその branch があれば（`git rev-parse --verify -q refs/remotes/origin/<branch>` が通れば）その最新に、無ければ最新の既定のブランチに置く。
+
+     ```sh
+     git reset --hard origin/<依頼の branch>        # GitHub にあるとき
+     git reset --hard origin/<既定のブランチ>       # 無いとき
+     ```
+
+     手元の branch はこの context だけのものなので、置き直してもほかの context の作業は消えない。
+     push していない前の作業は捨てる（必要ならこの依頼でやり直す）。既定のブランチが進んでいて衝突しそうなら、その後で `git merge origin/<既定のブランチ>` で取り込む。
+     rebase と force push はしない。
+   - push と PR は、`github_push` / `github_pull_request` に `branch: "<依頼の branch>"` を付けて呼ぶ。手元の branch がそのまま GitHub の
+     その branch に積まれ、開いている PR があればそれが更新される。push が早送りでないと拒まれたら（ほかの context が先に push した）、
+     `github_sync`・`git fetch --prune origin` の後に `git merge origin/<依頼の branch>` で取り込んでからもう一度呼ぶ。
 3. **`branch:` の行が無いとき**（人が頼んだとき）: context のブランチ（`vuln-responder/<context>`）のまま、
    `github_pull_request_status`（`path: "<owner>/<repo>"`）で、いまのブランチの PR の状態を見る。
    - PR が無い、または開いている: そのブランチで続ける。開いている PR があれば、新しい commit はその PR に積まれる。
@@ -179,7 +186,7 @@ fleet-infra の `security/vex/README.md`（worktree の中にある）が約束�
 ### 6. 注釈の PR を出す
 
 - 注釈の PR で変えるのは `security/vex/` の中だけにする。
-- commit して、`github_pull_request`（`path: "yuanying/fleet-infra"`）で PR にする。`git push` と `gh` は使えない。
+- commit して、`github_pull_request`（`path: "yuanying/fleet-infra"`。依頼に `branch:` があれば `branch` も付ける）で PR にする。`git push` と `gh` は使えない。
 - 題: `vex: <対象> の <脆弱性の ID>`（多ければ `<ID> ほか N 件`）。
 - 本文（Markdown）:
   - 対象と、依頼の元（依頼にダッシュボードの URL があれば）
@@ -187,8 +194,8 @@ fleet-infra の `security/vex/README.md`（worktree の中にある）が約束�
     advisory や changelog の URL）・`review-by` とその根拠
   - 決められなかったこと、持ち主に見てほしい点
   - 直す PR を出すなら何をするか（依存の何を何に上げるか、どのイメージを何に上げるか）
-- 同じ対象の続きの依頼は、同じブランチ（依頼の `branch:`、無ければ context のブランチ）に commit を足し、もう一度 `github_pull_request` を呼ぶ。
-  同じ PR が更新される。
+- 同じ対象の続きの依頼は、同じ GitHub の branch（依頼の `branch:` を道具の `branch` に渡す。無ければ context のブランチ）に commit を足し、
+  もう一度 `github_pull_request` を呼ぶ。同じ PR が更新される。
 - 同じ依頼で版上げの PR も出すときは、fleet-infra の注釈と版上げを 1 つの PR にまとめてよい（同じブランチなので、同じ PR になる）。
   題は版上げのほうに合わせる。
 
@@ -212,7 +219,7 @@ fleet-infra の `security/vex/README.md`（worktree の中にある）が約束�
    走らせて落ちたら、直すか、直す PR をやめて返事に書く。落ちたまま PR を出さない。
    テストのための依存の取り込みも install のスクリプトを走らせない形（`npm ci --ignore-scripts` など）にし、取り込んだもの
    （`node_modules/` など）は commit しない。
-3. commit して、`github_pull_request`（`path: "<owner>/<repo>"`）で PR にする。
+3. commit して、`github_pull_request`（`path: "<owner>/<repo>"`。依頼に `branch:` があれば `branch` も付ける）で PR にする。
    - 題: `fix(deps): <パッケージ> を <版> に上げて <脆弱性の ID> を直す`（複数なら `<ID> ほか N 件`）
    - 本文: 対象のイメージと依頼の元（ダッシュボードの URL）、脆弱性ごとの ID・パッケージ・入っている版と上げた版・根拠（advisory の URL）、
      変えたファイル、走らせたテストとその結果（走らせていなければその旨）、マージの後に起きること
@@ -240,7 +247,7 @@ fleet-infra の `security/vex/README.md`（worktree の中にある）が約束�
    - 全版を指す statement で、直った版ではもう出ない脆弱性のものは消す。`fixed` にはしない（全版に `fixed` を付けると、
      古い版が残っていても見えなくなる）
    - 文書の `version` を上げ、`last_updated` を更新し、`scripts/check-vex.sh` を通す
-4. commit して、`github_pull_request` で PR にする。
+4. commit して、`github_pull_request`（依頼に `branch:` があれば `branch` も付ける）で PR にする。
    - 題: `<イメージの名前> を <タグ> に上げる（<脆弱性の ID> を直す）`
    - 本文: 上げた版と digest、変えたファイル、直る脆弱性、片付けた注釈、apply の仕方（そのディレクトリの README に手順があれば、その節）。
      apply はしない。持ち主がする
@@ -253,9 +260,13 @@ fleet-infra の版を Renovate が管理していて、版を上げる Renovate 
 1. **Renovate が管理しているか**を、fleet-infra の worktree の `renovate.json` で確かめる。`packageRules` に、版の場所の
    `scripts/update-*.sh` を `matchFileNames` に持つ規則（`postUpgradeTasks` でそのスクリプトを流すもの）か、そのイメージを
    `matchPackageNames` に持つ規則があれば管理している。どちらも無く、スクリプトの中に `# renovate:` の注記も無ければ管理していない。
-2. **Renovate の PR がもうあるか**を見る。依頼の「Renovate の PR:」の行、または `git branch -r --list 'origin/renovate/*'` に
-   下の branch があれば、その差分（`git diff origin/main...origin/renovate/<名前>`）で、直った版以上に上げているかを確かめる。
-   上げていれば起こさない。その PR の URL を返事の最初に書き、`outcome: pr`・`turn: user` で返す（PR の URL が分からなければ、branch の名前を書く）。
+2. **Renovate の PR がもう開いているか**を、branch の有無ではなく PR で確かめる。下の 3 で決めた branch について
+   `github_pull_request_status`（`path: "yuanying/fleet-infra"`, `branch: "renovate/<名前>"`）を呼ぶ。
+   - 開いている PR があれば、その差分（`git diff origin/main...origin/renovate/<名前>`）で、直った版以上に上げているかを確かめる。
+     上げていれば起こさない。その PR の URL を返事の最初に書き、`outcome: pr`・`turn: user`・`pr: <その URL>` で返す。
+   - PR が無い・閉じた・マージ済み、または上げ方が足りないなら、4 で Renovate を起こす。
+     GitHub に `origin/renovate/<名前>` の branch があるだけでは、PR があるとみなさない。
+   - 依頼の「Renovate の PR:」の行の URL も、この道具で開いていると確かめられたときだけ `pr` に使う。
 3. **branch の名前を決める。** Dependency Dashboard（fleet-infra のタイトル `Dependency Dashboard` の issue）の
    ボックス（`<!-- unschedule-branch=renovate/... -->` など）にある名前が正である。
    fleet-infra は private で、係からは issue を読めないことが多い。読めなければ `renovate.json` から次のとおり決める。
@@ -342,16 +353,22 @@ reason: Longhorn を v1.13.1 に上げる PR を出した。マージ後に infr
 
 - 返事の最後の行まで、この塊にする。塊の後に何も書かない。コードブロック（```）や Markdown の飾りで囲まない。
 - 1 行に 1 つ `key: value`。1 行目は `vuln-triage-result/v1` そのまま。
+- **`outcome: pr` は、`github_pull_request_status` で、開いている PR とその URL を確かめたときだけ返す。**
+  push はできたが PR を作れなかった（`github_pull_request` が失敗した）なら、もう一度 `github_pull_request` を呼ぶ。
+  それでも開いている PR が確かめられなければ `failed`・`responder` で返す（集計役が頼み直し、次の依頼で PR を作り直す）。
+  GitHub に branch があるだけで `pr` にしない。
+- github-writer の道具の失敗は、操作と HTTP の status を言う。503 は受け付けられていないので、少し待ってやり直してよい。
+  504 や答えが無いときは、やったかどうか分からない。`github_pull_request_status` と `git fetch` で branch と PR を確かめてから続ける。
 - `pr:` は `outcome: pr` のときだけ、`renovate-branch:` は `outcome: renovate-kicked` のときだけ書く。`reason:` はいつも書き、1 行に収める。
 
 | 結果 | outcome | turn |
 |---|---|---|
-| PR を出した・更新した（直す PR・版上げの PR・注釈の PR。`not_affected` の注釈の PR も）。Renovate の PR で足りるときはその PR | `pr` | `user` |
+| PR を出した・更新し、開いていることを確かめた（直す PR・版上げの PR・注釈の PR。`not_affected` の注釈の PR も）。開いている Renovate の PR で足りるときはその PR | `pr` | `user` |
 | Renovate を起こした（Renovate の PR はまだ無い） | `renovate-kicked` | `automation` |
 | 書ける範囲の外で、人の作業が要る（スクリプトを流す、porkadot の版上げ、major の更新、ツールが無く lock を直せない、など） | `waiting` | `user` |
 | 上流が直していなくて、待つしかない（注釈の PR も出さなかったとき。出したなら `pr`） | `waiting` | `upstream` |
 | 直す必要が無く、PR も出さなかった（既定のブランチですでに直っている、など） | `not-needed` | `user` |
-| 途中で失敗した（mirror がまだ無い、github-writer が答えない・拒んだ、`check-vex.sh` が通らない、`branch:` の PR がマージ済み・閉じた、依頼が読めない） | `failed` | `responder` |
+| 途中で失敗した（mirror がまだ無い、github-writer が答えない・拒んだ、push はしたが開いている PR を確かめられない、`check-vex.sh` が通らない、`branch:` の PR がマージ済み・閉じた、依頼が読めない） | `failed` | `responder` |
 
 発見が複数あって結果が分かれたら、塊は 1 つにし、上の表の `pr` → `renovate-kicked` → `failed` → `waiting`（`user`）→ `waiting`（`upstream`）→ `not-needed`
 の順で先にあるものを選ぶ。ほかの発見の結果は `reason` に短く足し、本文に詳しく書く。

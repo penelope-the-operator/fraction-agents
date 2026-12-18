@@ -230,8 +230,20 @@ All repositories に変えた。本人が GitHub の画面で行った。
   context が 7 日で消えると新しい branch になり、同じ対象の PR が二重にできた。名前を対象から決めれば、context を失っても同じ PR を育てる。
   - その branch の PR がマージ済みか閉じていたら、係は自分で番号を足さず、`failed` で返す。次の名前を決めるのは、世代を状態に持つ集計役である。
     今までの「番号を足した新しい branch で続ける」は、`branch:` の無い依頼（人が頼んだとき）にだけ残す。
-  - 前の context の worktree が同じ branch を開いたままのことがあるので、切り替えは `git switch --ignore-other-worktrees` で行う。
-    その branch は context の branch ではないので、context を消しても永続の clone に残る。小さいので受け入れる。
+  - **手元の branch は context ごとのまま（`vuln-responder/<contextId>`）にし、GitHub の branch の名前だけを依頼の名前にする。**
+    github-writer の道具（`github_push`・`github_pull_request`・`github_pull_request_status`）に `branch` を足し、手元の HEAD を
+    GitHub のその branch へ push する。bundle は手元の ref を触らない使い捨てのリポジトリ（clone の objects を借りる）で
+    `refs/heads/<GitHub の branch>` の名前にして作るので、github-writer の検査（ブランチの接頭辞・書ける範囲・早送りだけ）は
+    GitHub の branch の名前に対してそのまま働き、sidecar の側は変えない。
+    はじめは手元の branch を共有して `git switch --ignore-other-worktrees` で切り替える案だった。永続の clone の ref は worktree どうしで
+    共有なので、2 つの context が同じ手元の branch を使うと、片方の commit の後にもう片方で切り替え直したとき、その追加が staged の削除に見え、
+    次の commit が早送りのまま相手の変更を消せる（PR #111 のレビューで再現された）。そのため採らなかった。
+  - 作業の前に、手元の branch を GitHub の branch の最新（無ければ既定のブランチ）へ `git reset --hard` で置き直す。手元の branch は
+    その context だけのものなので、ほかの context の作業は消えない。push が早送りでなければ、GitHub の branch を merge してから push し直す。force push はしない。
+  - `outcome: pr` は、`github_pull_request_status` で開いている PR とその URL を確かめたときだけ返す。push の後に PR の作成が失敗したら、
+    GitHub に branch だけが残る。branch の有無で `pr` にすると、集計役はその branch に PR があるとみなして頼まなくなり、PR が作られないまま抜けられない。
+    確かめられなければ `failed` にし、次の依頼で PR を作り直す。Renovate の PR も同じく、branch ではなく開いている PR で判断する
+    （設定で Renovate を起こせるリポジトリでは、`renovate/...` の PR の状態を読むことを github-writer が許す）。
 - **返事の末尾に機械向けの塊 `vuln-triage-result/v1` を置く。** `outcome`（`pr`・`renovate-kicked`・`waiting`・`not-needed`・`failed`）と
   `turn`（`user`・`upstream`・`automation`・`responder`）、`pr`・`renovate-branch`・`reason`。集計役はこれで発見ごとに「誰の番か」を出す。
   塊が無い返事は失敗として頼み直される。最初の行に PR の URL を書く今までの約束は残す（人が読むのと、古い集計役のため）。

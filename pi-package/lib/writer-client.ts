@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -62,11 +62,11 @@ export class WriterClient {
   async latestPullRequest(repository: Pick<WriterRepository, "owner" | "name">, branch: string): Promise<PullRequestSummary | undefined> {
     const response = await this.#request("GET", `${repoPath(repository)}/pulls?${new URLSearchParams({ branch })}`);
     if (response.status === 404) return undefined;
-    return ((await answer(response)) as { pull: PullRequestSummary }).pull;
+    return ((await answer(response, `GET ${repoPath(repository)}/pulls`)) as { pull: PullRequestSummary }).pull;
   }
 
   async #call(method: string, path: string, body?: Uint8Array<ArrayBuffer> | string, contentType?: string): Promise<unknown> {
-    return answer(await this.#request(method, path, body, contentType));
+    return answer(await this.#request(method, path, body, contentType), `${method} ${path.split("?")[0]}`);
   }
 
   async #request(method: string, path: string, body?: Uint8Array<ArrayBuffer> | string, contentType?: string): Promise<Response> {
@@ -78,12 +78,19 @@ export class WriterClient {
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
     } catch (error) {
-      throw new Error(`The GitHub writer is not reachable: ${error instanceof Error ? error.message : String(error)}`);
+      throw new Error(
+        `The GitHub writer did not answer ${method} ${path.split("?")[0]}: ${error instanceof Error ? error.message : String(error)}. ` +
+          "Whether it was done is unknown: check the branch and its pull request before trying again.",
+      );
     }
   }
 }
 
-async function answer(response: Response): Promise<unknown> {
+/**
+ * The JSON answer, or an error naming the operation and the HTTP status: 503 was not taken in and may be tried again;
+ * 504 may have been done, so the branch and its pull request are to be checked first; 4xx is a refusal.
+ */
+async function answer(response: Response, operation: string): Promise<unknown> {
   const text = await response.text();
   let body: unknown;
   try {
@@ -93,7 +100,14 @@ async function answer(response: Response): Promise<unknown> {
   }
   if (!response.ok) {
     const error = (body as { error?: unknown } | undefined)?.error;
-    throw new Error(typeof error === "string" ? error : `The GitHub writer answered HTTP ${response.status}.`);
+    const said = typeof error === "string" ? error : "no reason given.";
+    const hint =
+      response.status === 503
+        ? " It was not taken in; try again later."
+        : response.status === 504
+          ? " Whether it was done is unknown: check the branch and its pull request before trying again."
+          : "";
+    throw new Error(`${operation} failed with HTTP ${response.status}: ${said}${hint}`);
   }
   return body;
 }
@@ -119,12 +133,26 @@ export async function repositoryOf(config: WriterConfig, cwd: string): Promise<W
   return found;
 }
 
-/** Checks the clone, brings its `origin` up to date through the sidecar, and returns the branch to push. */
-async function prepare(config: WriterConfig, client: WriterClient, cwd: string): Promise<{ repository: WriterRepository; branch: string }> {
-  const repository = await repositoryOf(config, cwd);
+/** The current branch of the clone at `cwd`. */
+async function currentBranch(cwd: string): Promise<string> {
   const current = await runGit(cwd, ["symbolic-ref", "--short", "-q", "HEAD"]);
-  if (current.code !== 0 || current.stdout === "") throw new Error("HEAD is detached. Switch to the branch to push first.");
-  const branch = current.stdout;
+  if (current.code !== 0 || current.stdout === "") throw new Error("HEAD is detached. Switch to a branch first.");
+  return current.stdout;
+}
+
+/**
+ * Checks the clone, brings its `origin` up to date through the sidecar, and returns the branch on GitHub to push to:
+ * `target` when given, otherwise the current branch's own name.
+ */
+async function prepare(
+  config: WriterConfig,
+  client: WriterClient,
+  cwd: string,
+  target?: string,
+): Promise<{ repository: WriterRepository; branch: string }> {
+  const repository = await repositoryOf(config, cwd);
+  const local = await currentBranch(cwd);
+  const branch = target ?? local;
   const status = await git(cwd, ["status", "--porcelain", "--untracked-files=no"]);
   if (status !== "") throw new Error(`There are uncommitted changes. Commit them first:\n${status}`);
   await client.sync(repository);
@@ -132,18 +160,29 @@ async function prepare(config: WriterConfig, client: WriterClient, cwd: string):
   return { repository, branch };
 }
 
+/**
+ * Pushes HEAD to `branch` on GitHub. The bundle names `refs/heads/<branch>` whatever the local branch is called, so
+ * that contexts keep their own local branches (shared by the worktrees of one clone) and share only the branch on
+ * GitHub. It is made in a throwaway repository that borrows the clone's objects, so no local ref is touched.
+ */
 async function pushBranch(client: WriterClient, cwd: string, repository: WriterRepository, branch: string): Promise<"pushed" | "unchanged"> {
   const base = `origin/${repository.defaultBranch}`;
   const ahead = Number(await git(cwd, ["rev-list", "--count", `${base}..HEAD`]));
-  if (ahead === 0) throw new Error(`Nothing to push: ${branch} has no commits that ${base} does not have. Commit your changes first.`);
+  if (ahead === 0) throw new Error(`Nothing to push: HEAD has no commits that ${base} does not have. Commit your changes first.`);
   const head = await git(cwd, ["rev-parse", "HEAD"]);
   const remote = await runGit(cwd, ["rev-parse", "--verify", "-q", `refs/remotes/origin/${branch}`]);
   if (remote.code === 0 && remote.stdout === head) return "unchanged";
+  const objects = join(await git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), "objects");
+  // Only what the mirror does not have yet: the sidecar has everything under origin.
+  const known = (await git(cwd, ["for-each-ref", "--format=%(objectname)", "refs/remotes/origin"])).split("\n").filter(Boolean);
   const dir = mkdtempSync(join(tmpdir(), "github-writer-bundle-"));
   try {
+    const scratch = join(dir, "scratch.git");
+    await git(dir, ["init", "--quiet", "--bare", scratch]);
+    writeFileSync(join(scratch, "objects", "info", "alternates"), `${objects}\n`);
+    await git(scratch, ["update-ref", `refs/heads/${branch}`, head]);
     const file = join(dir, "push.bundle");
-    // Only what the mirror does not have yet: the sidecar has everything under origin.
-    await git(cwd, ["bundle", "create", "--quiet", file, `refs/heads/${branch}`, "--not", "--remotes=origin"]);
+    await git(scratch, ["bundle", "create", "--quiet", file, `refs/heads/${branch}`, ...(known.length > 0 ? ["--not", ...known] : [])]);
     const result = await client.push(repository, branch, readFileSync(file));
     await git(cwd, ["update-ref", `refs/remotes/origin/${branch}`, result.sha]);
     return result.result;
@@ -152,9 +191,9 @@ async function pushBranch(client: WriterClient, cwd: string, repository: WriterR
   }
 }
 
-/** Pushes the current branch of the clone at `cwd` through the sidecar. */
-export async function pushWorkspace(config: WriterConfig, client: WriterClient, cwd: string): Promise<string> {
-  const { repository, branch } = await prepare(config, client, cwd);
+/** Pushes the current branch of the clone at `cwd` through the sidecar, to `target` on GitHub when given. */
+export async function pushWorkspace(config: WriterConfig, client: WriterClient, cwd: string, target?: string): Promise<string> {
+  const { repository, branch } = await prepare(config, client, cwd, target);
   const result = await pushBranch(client, cwd, repository, branch);
   const where = `${repository.owner}/${repository.name}`;
   return result === "unchanged" ? `The branch ${branch} of ${where} on GitHub is already up to date.` : `Pushed ${branch} to ${where}.`;
@@ -165,24 +204,23 @@ export async function pullRequestWorkspace(
   config: WriterConfig,
   client: WriterClient,
   cwd: string,
-  input: { title?: string; body?: string },
+  input: { title?: string; body?: string; branch?: string },
 ): Promise<string> {
-  const { repository, branch } = await prepare(config, client, cwd);
+  const { branch: target, ...pull } = input;
+  const { repository, branch } = await prepare(config, client, cwd, target);
   await pushBranch(client, cwd, repository, branch);
-  const { created, pull } = await client.pullRequest(repository, { branch, ...input });
-  if (created) return `Opened pull request #${pull.number}: ${pull.url}`;
-  return `Pull request #${pull.number} (${pull.url}) now has the latest commits of ${branch}.`;
+  const { created, pull: opened } = await client.pullRequest(repository, { branch, ...pull });
+  if (created) return `Opened pull request #${opened.number}: ${opened.url}`;
+  return `Pull request #${opened.number} (${opened.url}) now has the latest commits of ${branch}.`;
 }
 
 /**
  * The state of the latest pull request of the clone's current branch: open, merged, or closed without merging.
  * After a merge or a close, later work goes on a new branch from the latest default branch (ADR 0028).
  */
-export async function pullRequestStatusWorkspace(config: WriterConfig, client: WriterClient, cwd: string): Promise<string> {
+export async function pullRequestStatusWorkspace(config: WriterConfig, client: WriterClient, cwd: string, target?: string): Promise<string> {
   const repository = await repositoryOf(config, cwd);
-  const current = await runGit(cwd, ["symbolic-ref", "--short", "-q", "HEAD"]);
-  if (current.code !== 0 || current.stdout === "") throw new Error("HEAD is detached. Switch to a branch first.");
-  const branch = current.stdout;
+  const branch = target ?? (await currentBranch(cwd));
   const pull = await client.latestPullRequest(repository, branch);
   if (!pull) return `The branch ${branch} has no pull request in ${repository.owner}/${repository.name}.`;
   const state = pull.state === "open" ? "is open" : pull.merged ? "was merged" : "was closed without merging";
