@@ -596,7 +596,7 @@ image の `/opt/fraction-agents/pi-package` に入り、エージェントは se
 | 拡張 | 中身 |
 |---|---|
 | `github-gate` | GitHub への書き込みの門番（ADR 0009）。agentDir に `github-gate.json` があるときだけ働く |
-| `github-writer` | 鍵を持つ sidecar（github-writer）を通して GitHub に書くツール `github_push`・`github_pull_request`・`github_sync`（ADR 0027）と、PR の状態を見る `github_pull_request_status`（ADR 0028）。agentDir に `github-writer.json` があり、`github-gate.json` が無いときだけ働く |
+| `github-writer` | 鍵を持つ sidecar（github-writer）を通して GitHub に書くツール `github_push`・`github_pull_request`・`github_sync`（ADR 0027）と、PR の状態を見る `github_pull_request_status`（ADR 0028）、Renovate を起こす `github_renovate_dispatch`（設定で許したリポジトリだけ）。agentDir に `github-writer.json` があり、`github-gate.json` が無いときだけ働く |
 | `ask-caller` | 呼び出し元に質問するツール `ask_caller`。汎用ホストの「聞き返し」で `INPUT_REQUIRED` になる |
 | `attach-image` | 返事に画像か PDF を添えるツール `attach_image`。汎用ホストの「画像の成果物」になる。ホストの外（`FRACTION_AGENTS_ARTIFACT_OUTBOX` が無いとき）では出ない |
 | `submit-reply` | 返事を要約・節・出典の形で出すツール `submit_reply`。汎用ホストの「構造のある返事」になる。ホストの外（`FRACTION_AGENTS_REPLY_FILE` が無いとき）では出ない |
@@ -733,6 +733,8 @@ github-writer がすること:
 - ブランチの PR を既定のブランチに向けて作る。開いている PR があれば、題と本文を更新する。
 - PR を新しく作ったときは、そのリポジトリの `reviewers` にレビューを頼む。開いている PR の更新では頼み直さない。
   頼むのに失敗しても（collaborator でない、PR の作者自身など）PR はそのまま作り、失敗はログに出す。
+- 設定で `renovateDispatch: true` のリポジトリだけ、Renovate を起こす `repository_dispatch`（event_type `renovate-unschedule`）を送る。
+  github-writer 自身は push しない。branch を作るのは、そのリポジトリの Renovate のワークフローである。
 
 github-writer がしないこと: マージ、既定のブランチへの push、ブランチとタグの削除、タグの push、リポジトリの設定の変更。どれも口が無い。
 
@@ -754,6 +756,7 @@ HTTP の口は `127.0.0.1:<port>` にだけ開く。答えは JSON で、拒ん�
 | `POST /repos/<owner>/<name>/sync` | mirror を GitHub に合わせる。既定のブランチの名前と commit を返す |
 | `POST /repos/<owner>/<name>/push?branch=<ブランチ>` | 本文は git の bundle。push して、ブランチ・commit・`pushed` か `unchanged` かを返す |
 | `POST /repos/<owner>/<name>/pulls` | 本文は `branch`（必須）・`title`・`body` の JSON。PR を作れば 201、更新すれば 200 で、PR の番号・URL・状態を返す。新しい PR には `title` が要る |
+| `POST /repos/<owner>/<name>/renovate-dispatch` | 本文は `{"branch": "renovate/<名前>"}`。設定の `renovateDispatch` が `true` でなければ 403、branch が `^renovate/[a-z0-9._-]+$` に合わなければ 400。`POST /repos/{owner}/{repo}/dispatches` に event_type `renovate-unschedule`・`client_payload.branch` を送り、202 を返す（ADR 0027） |
 | `GET /repos/<owner>/<name>/pulls?branch=<ブランチ>` | そのブランチの最新の PR（開いている・閉じた・マージ済み）。無ければ 404 |
 
 - token は対象のリポジトリ 1 つだけに絞って発行し、権限は contents と pull requests の書き込みだけにする。
@@ -766,10 +769,15 @@ HTTP の口は `127.0.0.1:<port>` にだけ開く。答えは JSON で、拒ん�
 - mirror を `file://<mirrorDir>/<owner>/<name>.git` で clone し、そこで作業する。資格は要らない。
 - `github_push`: 作業ディレクトリ（引数 `path` で変えられる）の clone の `origin` から対象のリポジトリを決め、mirror を合わせて fetch し、
   mirror に無い commit だけの bundle を作って送る。commit していない変更があれば送らない。
-- `github_pull_request`: push してから PR を作る、または更新する。引数は `path`・`title`・`body`。
-- `github_pull_request_status`: clone の今のブランチの最新の PR が、開いている・マージ済み・閉じた・無い、のどれかを返す（ADR 0028）。
+- `github_pull_request`: push してから PR を作る、または更新する。引数は `path`・`branch`・`title`・`body`。
+- `github_push`・`github_pull_request`・`github_pull_request_status` の引数 `branch` は、GitHub の側の branch の名前である。
+  省けば clone の今のブランチと同じ名前。渡せば、手元のブランチの名前は変えずに、HEAD をその branch へ push する（ADR 0028 の追記 2026-12-17）。
+- `github_pull_request_status`: clone の今のブランチ（か `branch`）の最新の PR が、開いている・マージ済み・閉じた・無い、のどれかを URL つきで返す（ADR 0028）。
+  `renovateDispatch: true` のリポジトリでは、`renovate/...` の branch の PR も読める。
   マージ済みか閉じた PR のブランチには積まず、最新の既定のブランチから新しいブランチで続ける。
 - `github_sync`: mirror を GitHub に合わせる。引数 `repository`（`owner/name`）を省けば全部。そのあと clone で `git fetch origin` する。
+- `github_renovate_dispatch`: 引数 `repository`（`owner/name`）と `branch`（`renovate/<名前>`）。そのリポジトリの Renovate に、
+  Dependency Dashboard のその branch を今作らせる。`renovateDispatch: true` のリポジトリが 1 つも無ければ、この道具は出ない。
 
 ### `github-writer.json`
 
@@ -791,6 +799,7 @@ github-writer とエージェントの両方が同じファイルを読む。秘
 | `repositories[].appendOnlyPaths` | | `[]` | 追加だけを許すパス |
 | `repositories[].readOnlyPaths` | | `[]` | すべての変更を拒否するパス |
 | `repositories[].reviewers` | | `[]` | PR を新しく作ったときにレビューを頼む GitHub のログインの並び。空なら誰にも頼まない |
+| `repositories[].renovateDispatch` | | `false` | `true` なら、エージェントがそのリポジトリの Renovate を起こせる（`renovate-dispatch`）。リポジトリの側に `repository_dispatch: types: [renovate-unschedule]` を受けるワークフローが要る |
 | `workspace.cloneDir` | | | エージェントの側だけ。context ごとの worktree の元になる永続の clone の置き場。絶対パス（上の「context ごとの worktree」） |
 | `workspace.commitIdentity.name`・`.email` | `workspace` を書くなら必須 | | エージェントの側だけ。worktree での commit の名義 |
 

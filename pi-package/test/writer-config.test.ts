@@ -32,8 +32,15 @@ describe("github-writer settings", () => {
         appendOnlyPaths: [],
         readOnlyPaths: [],
         reviewers: [],
+        renovateDispatch: false,
       },
     ]);
+  });
+
+  // A string such as "false" must not turn waking Renovate on.
+  it("allows waking Renovate only when renovateDispatch is true", () => {
+    assert.equal(parseWriterConfig(withRepository({ renovateDispatch: true })).repositories[0]?.renovateDispatch, true);
+    assert.throws(() => parseWriterConfig(withRepository({ renovateDispatch: "false" })), /renovateDispatch must be true or false/);
   });
 
   it("reads who is asked to review a new pull request", () => {

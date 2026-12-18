@@ -104,6 +104,14 @@ export class GitHubApp implements GitHubClient {
     await this.#api("POST", `${this.#repoPath()}/pulls/${number}/requested_reviewers`, { reviewers });
   }
 
+  /**
+   * Sends a `repository_dispatch` event to the repository, which starts the workflows listening for `eventType`.
+   * The installation token's contents write is enough for it.
+   */
+  async dispatchRepositoryEvent(eventType: string, clientPayload: Record<string, unknown>): Promise<void> {
+    await this.#api("POST", `${this.#repoPath()}/dispatches`, { event_type: eventType, client_payload: clientPayload });
+  }
+
   async mergePullRequest(number: number, input: { sha: string; method: string }): Promise<{ merged: boolean; message: string }> {
     const response = await this.#request("PUT", `${this.#repoPath()}/pulls/${number}/merge`, {
       sha: input.sha,

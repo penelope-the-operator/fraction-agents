@@ -164,6 +164,26 @@ PR のレビューを、運用の係の account に任せることにした。�
 - 頼み先は設定で決まり、エージェントは選べない。エージェントの API と道具は変えない。
 - 必要な権限は pull requests の write で、token にはもう含まれている。App の権限は増えない。
 
+### Renovate を起こす口（2026-12-17）
+
+vuln-responder は fleet-infra の `scripts/` を書けない（ADR 0028）。Longhorn・Argo CD などの版は `scripts/update-*.sh` にあり、
+係はその版上げの PR を出せない。版は Renovate が管理していて、Renovate は `postUpgradeTasks` でスクリプトを流して manifest まで作り直せる。
+ただし Renovate は schedule の外では branch を作らず、Dependency Dashboard のボックスにチェックが入るのを待つ。
+そこで、係が Renovate に「この branch を今作れ」と頼める口を足す。
+
+- `POST /repos/<owner>/<name>/renovate-dispatch`、本文 `{"branch": "renovate/<名前>"}`。github-writer は
+  `POST /repos/{owner}/{repo}/dispatches` に `event_type: "renovate-unschedule"`、`client_payload: {"branch": ...}` を送る。
+  受けるのはリポジトリの Renovate のワークフローで、Dashboard のその branch のボックスにチェックを入れてから Renovate を流す（fleet-infra の側の作業）。
+- 許すのは、設定のリポジトリに `renovateDispatch: true` があるときだけである。既定は `false`。今は fleet-infra だけに付ける。
+- branch は `^renovate/[a-z0-9._-]+$` だけを受ける。ワークフローの側も同じ正規表現で検査する。値は Dashboard のボックスを選ぶのにしか使わない。
+- 必要な権限は contents の write で、token にもう含まれている。App の権限は増えない。
+- エージェントの道具は `github_renovate_dispatch`。`renovateDispatch: true` のリポジトリが 1 つも無ければ登録しない。
+- **これで係にできるようになること**は、Renovate がもともと作れる branch を早く作らせることだけである。
+  branch の中身と、どの版に上げるかを決めるのは Renovate とリポジトリの `renovate.json` で、係は選べない。
+  マージは今までどおり人がする。係に `scripts/` を書かせる道（書ける範囲を広げる）は採らなかった。
+  `scripts/` のスクリプトは、Renovate とコントローラーが本番の manifest を作り直すときに走らせるもので、
+  そこに係の書いたものが入ると、信用できない外の文章を読む係が、レビューを通るまで目に見えにくい形で本番の生成物を変えられるからである。
+
 ## Consequences
 
 - エージェントが prompt injection を受けても、GitHub にできることは、許したリポジトリの許したブランチへの push と、PR までになる。

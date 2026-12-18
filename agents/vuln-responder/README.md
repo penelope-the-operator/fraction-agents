@@ -50,7 +50,9 @@ github-writer の設定（`github-writer.json` の `repositories`）だけで、
 - ブランチの接頭辞 `vuln-responder/` と commit の作者 `fraction-vuln-responder[bot]` は、ソースのリポジトリの
   「直しの PR のマージですぐリリースする」ワークフロー（ADR 0029）が見る。変えるときはそちらも直す。
 - fleet-infra の `scripts/update-*.sh` に版があり、スクリプトで manifest を作り直すもの（gated・vuln-tracker など）は、
-  係は版上げの PR を出さず、上げる版と流すスクリプトを返事に書く。
+  係は版上げの PR を出さない。Renovate が管理していれば、github-writer の `renovate-dispatch` で Renovate を起こす
+  （`github-writer.json` の fleet-infra に `"renovateDispatch": true` が要る。fleet-infra の Renovate のワークフローが
+  `repository_dispatch` の `renovate-unschedule` を受ける）。管理していなければ、上げる版と流すスクリプトを返事に書く。
 
 ## 動き
 
@@ -61,6 +63,11 @@ github-writer の設定（`github-writer.json` の `repositories`）だけで、
 - ほかの書けるリポジトリ（ソースのリポジトリと k8s-manifests-fraction）は、係が要るときに bash から
   `node /opt/fraction-agents/pi-package/bin/workspace.ts add . <owner>/<repo>` で同じ形の worktree を足す。
   永続の clone は context をまたいで共有する。context は対象ごとに 1 つなので、同じ対象の次の依頼は同じ worktree を使う。
+- 集計役の依頼の text には `branch:` の行があり、係はその名前の branch（`vuln-responder/src-<owner>-<repo>` か
+  `vuln-responder/img-<イメージ>`）へ push して PR を出す・積む。手元の branch は context ごとのままで、切り替えない。context が消えても同じ PR を育てる。その branch の PR が
+  マージ済みか閉じていれば `failed` を返し、集計役が次の名前（`-2` など）で頼み直す（ADR 0028 の追記 2026-12-17）。
+- 返事の末尾には機械向けの塊 `vuln-triage-result/v1`（`outcome`・`turn`・`pr`・`renovate-branch`・`reason`）を必ず置く。
+  集計役はこれで誰の番かを決める。形は AGENTS.md の「返事の塊」。
 - 書けないリポジトリ（外のイメージの上流など）は、係が作業ディレクトリに public の GitHub から clone して読む。
 - github-writer の mirror は、2026-10-28 に当時の 15 リポジトリで 115MB ほどだった（大きいのは llm-wiki の 56MB と natsumi の 41MB）。
   今の 17 リポジトリでは測っていない。

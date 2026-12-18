@@ -12,7 +12,14 @@ import { mirrorPath, type WriterConfig, type WriterRepository } from "./writer-c
 export type WriterGitHub = Pick<GitHubClient, "gitAuthorization" | "findPullRequest" | "createPullRequest" | "updatePullRequest"> & {
   latestPullRequest(head: string): Promise<PullRequest | undefined>;
   requestReviewers(number: number, reviewers: string[]): Promise<void>;
+  dispatchRepositoryEvent(eventType: string, clientPayload: Record<string, unknown>): Promise<void>;
 };
+
+/** The branches the agent may ask Renovate to make (contract H with fleet-infra's Renovate workflow). */
+export const RENOVATE_BRANCH = /^renovate\/[a-z0-9._-]+$/;
+
+/** The `repository_dispatch` event fleet-infra's Renovate workflow listens for. */
+export const RENOVATE_EVENT = "renovate-unschedule";
 
 /** A refusal or failure, with the HTTP status the sidecar answers with. Its message is written for the model. */
 export class WriterError extends Error {
@@ -148,9 +155,26 @@ export class GitHubWriter {
     return { created: true, pull };
   }
 
+  /**
+   * Asks the repository's Renovate workflow to make the branch now: a `repository_dispatch` of
+   * {@link RENOVATE_EVENT} with the branch, which ticks the branch's box on the Dependency Dashboard and runs
+   * Renovate. Only for repositories whose settings say `renovateDispatch: true`. It pushes nothing itself.
+   */
+  async renovateDispatch(repository: WriterRepository, branch: string): Promise<{ branch: string; eventType: string }> {
+    if (!repository.renovateDispatch) {
+      throw new WriterError(403, `${repository.owner}/${repository.name} does not allow waking Renovate (its settings have no renovateDispatch: true).`);
+    }
+    if (!RENOVATE_BRANCH.test(branch)) {
+      throw new WriterError(400, `${JSON.stringify(branch)} is not a Renovate branch: it must be renovate/<name>, in lower case letters, digits, ".", "_" and "-".`);
+    }
+    await this.#onGitHub(() => this.#client(repository).dispatchRepositoryEvent(RENOVATE_EVENT, { branch }));
+    return { branch, eventType: RENOVATE_EVENT };
+  }
+
   /** The branch's most recent pull request, whatever its state. */
   async latestPullRequest(repository: WriterRepository, branch: string): Promise<PullRequest | undefined> {
-    await this.#checkBranch(repository, branch);
+    // Reading the state of Renovate's pull request is allowed where the agent may wake Renovate.
+    if (!(repository.renovateDispatch && RENOVATE_BRANCH.test(branch))) await this.#checkBranch(repository, branch);
     return this.#onGitHub(() => this.#client(repository).latestPullRequest(branch));
   }
 
