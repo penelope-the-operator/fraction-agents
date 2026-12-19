@@ -11,7 +11,8 @@
       "name": "fleet-infra",
       "defaultBranch": "main",
       "branchPrefix": "vuln-responder/",
-      "writablePaths": ["apps/", "infrastructure/", "security/vex/"]
+      "writablePaths": ["apps/", "infrastructure/", "security/vex/"],
+      "renovateDispatch": true
     },
     {
       "owner": "yuanying",

@@ -9,7 +9,7 @@ const MAX_JSON_BYTES = 1024 * 1024;
 
 const MAX_ACTIVE = 2;
 
-const REPOSITORY_ROUTE = /^\/repos\/([^/]+)\/([^/]+)\/(sync|push|pulls)$/;
+const REPOSITORY_ROUTE = /^\/repos\/([^/]+)\/([^/]+)\/(sync|push|pulls|renovate-dispatch)$/;
 
 /**
  * The GitHub writer's HTTP API (ADR 0027). It listens inside the pod only; what it allows is the writer's settings,
@@ -20,6 +20,7 @@ const REPOSITORY_ROUTE = /^\/repos\/([^/]+)\/([^/]+)\/(sync|push|pulls)$/;
  *   POST /repos/<owner>/<name>/push?branch=<b>     body: a git bundle holding refs/heads/<b> only
  *   POST /repos/<owner>/<name>/pulls               body: {"branch", "title"?, "body"?}; opens or updates
  *   GET  /repos/<owner>/<name>/pulls?branch=<b>    the branch's latest pull request
+ *   POST /repos/<owner>/<name>/renovate-dispatch   body: {"branch": "renovate/<name>"}; wakes Renovate for it
  *
  * Answers are JSON; a refusal is `{"error": "<message>"}` with a 4xx, overload a 503, Git timeout a 504.
  */
@@ -91,6 +92,12 @@ async function handle(
     const bundle = await readBody(req, config.maxBundleBytes);
     return { status: 200, body: await writer.push(repository, branch, bundle) };
   }
+  if (action === "renovate-dispatch") {
+    if (req.method !== "POST") throw new WriterError(405, "Method not allowed.");
+    const { branch } = await readJson(req);
+    if (typeof branch !== "string" || branch === "") throw new WriterError(400, "branch must be a non-empty string.");
+    return { status: 202, body: await writer.renovateDispatch(repository, branch) };
+  }
   if (req.method === "GET") {
     const branch = url.searchParams.get("branch") ?? "";
     if (branch === "") throw new WriterError(400, "Name the branch with ?branch=.");
@@ -99,14 +106,7 @@ async function handle(
     return { status: 200, body: { pull: summary(pull) } };
   }
   if (req.method !== "POST") throw new WriterError(405, "Method not allowed.");
-  let input: unknown;
-  try {
-    input = JSON.parse((await readBody(req, MAX_JSON_BYTES)).toString("utf8"));
-  } catch (error) {
-    if (error instanceof WriterError) throw error;
-    throw new WriterError(400, "The body must be JSON.");
-  }
-  const { branch, title, body } = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
+  const { branch, title, body } = await readJson(req);
   if (typeof branch !== "string" || branch === "") throw new WriterError(400, "branch must be a non-empty string.");
   if (title !== undefined && typeof title !== "string") throw new WriterError(400, "title must be a string.");
   if (body !== undefined && typeof body !== "string") throw new WriterError(400, "body must be a string.");
@@ -120,6 +120,18 @@ async function handle(
 
 function summary(pull: PullRequest) {
   return { number: pull.number, url: pull.url, state: pull.state, merged: pull.merged, title: pull.title, head: pull.head, base: pull.base };
+}
+
+/** The JSON object of the body; anything but an object reads as `{}`. */
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  let input: unknown;
+  try {
+    input = JSON.parse((await readBody(req, MAX_JSON_BYTES)).toString("utf8"));
+  } catch (error) {
+    if (error instanceof WriterError) throw error;
+    throw new WriterError(400, "The body must be JSON.");
+  }
+  return (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
 }
 
 async function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {

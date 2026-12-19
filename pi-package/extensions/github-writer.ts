@@ -1,8 +1,8 @@
 // The GitHub writer's tools (ADR 0027): push a branch and open or update its pull request through the sidecar that
-// holds the GitHub App's key, tell the state of that pull request (ADR 0028), and bring the read-only mirrors up to
-// date. The agent has no GitHub credentials; the sidecar decides what may be written. Settings: `github-writer.json`
-// in the agent directory, the same file the sidecar reads. Off when the agent has the GitHub gate (ADR 0009) instead,
-// whose tools have the same names.
+// holds the GitHub App's key, tell the state of that pull request (ADR 0028), bring the read-only mirrors up to date,
+// and wake a repository's Renovate for a branch where the settings allow it. The agent has no GitHub credentials; the
+// sidecar decides what may be written. Settings: `github-writer.json` in the agent directory, the same file the
+// sidecar reads. Off when the agent has the GitHub gate (ADR 0009) instead, whose tools have the same names.
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -10,7 +10,15 @@ import { Type } from "typebox";
 
 import { GATE_CONFIG_FILE } from "../lib/config.ts";
 import { text, type PiApi, type ToolContext } from "../lib/pi.ts";
-import { WriterClient, pullRequestStatusWorkspace, pullRequestWorkspace, pushWorkspace, syncMirrors, writerUrl } from "../lib/writer-client.ts";
+import {
+  WriterClient,
+  pullRequestStatusWorkspace,
+  pullRequestWorkspace,
+  pushWorkspace,
+  renovateDispatch,
+  syncMirrors,
+  writerUrl,
+} from "../lib/writer-client.ts";
 import { defaultWriterConfigPath, loadWriterConfig, type WriterConfig } from "../lib/writer-config.ts";
 
 export interface GitHubWriterOptions {
@@ -44,6 +52,11 @@ export function createGitHubWriterExtension(options: GitHubWriterOptions = {}): 
     const pathParameter = Type.Optional(
       Type.String({ description: "The clone to work on, relative to the working directory. Defaults to the working directory." }),
     );
+    const branchParameter = Type.Optional(
+      Type.String({
+        description: "The branch on GitHub, when it is not named like the clone's current branch (e.g. the branch a request names). The local branch keeps its name.",
+      }),
+    );
 
     pi.registerTool({
       name: "github_push",
@@ -55,9 +68,9 @@ export function createGitHubWriterExtension(options: GitHubWriterOptions = {}): 
       promptGuidelines: [
         "Commit with git, then publish with github_push or github_pull_request. git push does not work in bash: there are no GitHub credentials there.",
       ],
-      parameters: Type.Object({ path: pathParameter }),
-      async execute(_id: string, params: { path?: string }, _signal: unknown, _onUpdate: unknown, ctx: ToolContext) {
-        return text(await pushWorkspace(config, client, where(ctx, params)));
+      parameters: Type.Object({ path: pathParameter, branch: branchParameter }),
+      async execute(_id: string, params: { path?: string; branch?: string }, _signal: unknown, _onUpdate: unknown, ctx: ToolContext) {
+        return text(await pushWorkspace(config, client, where(ctx, params), params.branch));
       },
     });
 
@@ -72,12 +85,13 @@ export function createGitHubWriterExtension(options: GitHubWriterOptions = {}): 
       ],
       parameters: Type.Object({
         path: pathParameter,
+        branch: branchParameter,
         title: Type.Optional(Type.String({ description: "The pull request's title." })),
         body: Type.Optional(Type.String({ description: "What changed and why, in Markdown." })),
       }),
       async execute(
         _id: string,
-        params: { path?: string; title?: string; body?: string },
+        params: { path?: string; branch?: string; title?: string; body?: string },
         _signal: unknown,
         _onUpdate: unknown,
         ctx: ToolContext,
@@ -91,11 +105,11 @@ export function createGitHubWriterExtension(options: GitHubWriterOptions = {}): 
       name: "github_pull_request_status",
       label: "State of the pull request",
       description:
-        "Tell whether the latest pull request of a clone's current branch is open, merged, or closed without merging, or that it has none. A merged or closed pull request takes no more commits: work on a new branch from the latest default branch.",
+        "Tell whether the latest pull request of a clone's current branch (or of the branch on GitHub given) is open, merged, or closed without merging, with its URL, or that it has none. A merged or closed pull request takes no more commits: work on a new branch from the latest default branch. A renovate/... branch can be asked about where Renovate may be woken.",
       promptSnippet: "Tell the state of the pull request of a clone's branch",
-      parameters: Type.Object({ path: pathParameter }),
-      async execute(_id: string, params: { path?: string }, _signal: unknown, _onUpdate: unknown, ctx: ToolContext) {
-        return text(await pullRequestStatusWorkspace(config, client, where(ctx, params)));
+      parameters: Type.Object({ path: pathParameter, branch: branchParameter }),
+      async execute(_id: string, params: { path?: string; branch?: string }, _signal: unknown, _onUpdate: unknown, ctx: ToolContext) {
+        return text(await pullRequestStatusWorkspace(config, client, where(ctx, params), params.branch));
       },
     });
 
@@ -109,6 +123,25 @@ export function createGitHubWriterExtension(options: GitHubWriterOptions = {}): 
       }),
       async execute(_id: string, params: { repository?: string }) {
         return text(await syncMirrors(config, client, params.repository));
+      },
+    });
+
+    const renovating = config.repositories.filter((r) => r.renovateDispatch).map((r) => `${r.owner}/${r.name}`);
+    if (renovating.length === 0) return;
+    pi.registerTool({
+      name: "github_renovate_dispatch",
+      label: "Wake Renovate",
+      description:
+        `Ask a repository's Renovate to make one of its branches (renovate/<name>, as on its Dependency Dashboard) now, instead of at its next scheduled run. ` +
+        `It ticks the branch's box on the Dependency Dashboard and runs Renovate; Renovate then opens or updates the pull request itself. ` +
+        `Nothing happens if the dashboard has no such branch. Repositories: ${renovating.join(", ")}.`,
+      promptSnippet: "Wake a repository's Renovate to make a renovate/... branch now",
+      parameters: Type.Object({
+        repository: Type.String({ description: "owner/name." }),
+        branch: Type.String({ description: "The Renovate branch, e.g. renovate/longhorn." }),
+      }),
+      async execute(_id: string, params: { repository: string; branch: string }) {
+        return text(await renovateDispatch(config, client, params.repository, params.branch));
       },
     });
   };

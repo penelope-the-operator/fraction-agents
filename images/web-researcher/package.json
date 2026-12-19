@@ -6,6 +6,6 @@
   "dependencies": {
     "@kvidzibo/pi-web-access": "0.3.0",
     "agent-browser": "0.45.0",
-    "pi-agent-browser-native": "0.9.60"
+    "pi-agent-browser-native": "0.9.83"
   }
 }

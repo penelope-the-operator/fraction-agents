@@ -99,6 +99,7 @@ export class FakeGitHub implements GitHubClient {
   readonly pulls: PullRequest[] = [];
   readonly merges: { number: number; sha: string; method: string }[] = [];
   readonly reviewRequests: { number: number; reviewers: string[] }[] = [];
+  readonly dispatches: { eventType: string; clientPayload: Record<string, unknown> }[] = [];
   tokensIssued = 0;
   readonly #remote: string;
 
@@ -166,6 +167,10 @@ export class FakeGitHub implements GitHubClient {
     pull.merged = true;
     this.merges.push({ number, sha: input.sha, method: input.method });
     return { merged: true, message: "Pull Request successfully merged" };
+  }
+
+  async dispatchRepositoryEvent(eventType: string, clientPayload: Record<string, unknown>): Promise<void> {
+    this.dispatches.push({ eventType, clientPayload: { ...clientPayload } });
   }
 
   close(number: number): void {
